@@ -1,4 +1,5 @@
 name: "Symbols (Shifted)"
+rowHeightMode: FillHeight
 numberRowMode: AlwaysDisabled
 attributes:
   shiftable: false
@@ -15,9 +16,9 @@ rows:
       - "~"
       - "¿"
   - letters:
-      # Tab (arrow-into-bar glyph), then [ ] { } < > ^ ¡
+      # Tab key: drawn arrow-into-bar icon (WrenBoard 1.5, Tab's 20:45 spec), then [ ] { } < > ^ ¡
       - type: base
-        spec: "⇥|!code/key_tab"
+        spec: "!icon/tab_key|!code/key_tab"
       - "["
       - "]"
       - "{"
@@ -37,4 +38,11 @@ rows:
       - "¦"
       - "¬"
       - "$delete"
-  - bottom: "$alphabet $space × § ¶ ° $enter"
+  - bottom:
+      - "$alphabet"
+      - {type: base, spec: "!icon/space_key_for_number_layout|!code/key_space", attributes: { style: Spacebar, width: Grow, showPopup: false, longPressEnabled: true, moreKeyMode: OnlyExplicit }}
+      - "×"
+      - "§"
+      - "¶"
+      - "°"
+      - "$enter"

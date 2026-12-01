@@ -18,14 +18,60 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.TextView;
 import android.widget.LinearLayout;
 
 // Minimal deterministic input target for CI keyboard verification.
 // White full-size EditText + control buttons + broadcast control + logcat text mirror.
 // Not part of the released app.
 public class TestInput extends Activity {
+
+    // EditText that accepts committed content (image/gif): logs the handoff and drains the
+    // provider stream so the sender's fetch path is fully exercised (commitContent, not text).
+    public static class GifEditText extends EditText {
+        public GifEditText(android.content.Context context) { super(context); }
+        @Override public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo outAttrs) {
+            android.view.inputmethod.InputConnection base = super.onCreateInputConnection(outAttrs);
+            outAttrs.contentMimeTypes = new String[] {"image/gif"};
+            return new android.view.inputmethod.InputConnectionWrapper(base, true) {
+                @Override public boolean commitContent(android.view.inputmethod.InputContentInfo info, int flags, android.os.Bundle opts) {
+                    String mime = "-"; long n = 0; String sig = "";
+                    try {
+                        mime = info.getDescription().getMimeType(0);
+                        info.requestPermission();
+                        java.io.InputStream in = getContext().getContentResolver().openInputStream(info.getContentUri());
+                        byte[] buf = new byte[8192]; int r; boolean first = true;
+                        while ((r = in.read(buf)) != -1) {
+                            if (first && r >= 3) { sig = new String(buf, 0, 3, "US-ASCII"); first = false; }
+                            n += r;
+                        }
+                        in.close();
+                        info.releasePermission();
+                    } catch (Exception e) { Log.i("IMETARGET", "CONTENT= error=" + e); return false; }
+                    Log.i("IMETARGET", "CONTENT= mime=" + mime + " bytes=" + n + " sig=" + sig);
+                    return true;
+                }
+            };
+        }
+    }
+    private static final String PREFS = "fixture";
+    private static final String KEY_MODE = "mode";
+    private static final String MODE_NORMAL = "NORMAL";
+    private static final String MODE_NOLEARN = "NOLEARN";
+    private static final String MODE_NOCORRECT = "NOCORRECT";
+
     private EditText edit;
     private final Handler main = new Handler(Looper.getMainLooper());
+
+    // Mode changes persist and RECREATE the activity: a live setImeOptions on a focused
+    // field never renegotiates the IME session (rev29 neg4 executed: the NO_PERSONALIZED_
+    // LEARNING flag was never seen). Persisted + applied in onCreate, the EditorInfo is
+    // fresh at onStartInput. MODE=... APPLIED is the harness readiness marker.
+    private void setMode(String mode) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_MODE, mode).apply();
+        Log.i("IMETARGET", "MODE_SET=" + mode);
+        recreate();
+    }
 
     private final BroadcastReceiver control = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -35,6 +81,51 @@ public class TestInput extends Activity {
                     if ("com.wrenboard.imetarget.CLEAR".equals(a)) {
                         edit.setText("");
                         Log.i("IMETARGET", "CLEARED");
+                    } else if ("com.wrenboard.imetarget.CAPSENT".equals(a)) {
+                        boolean on = intent.getBooleanExtra("on", true);
+                        edit.setInputType(on
+                                ? (android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+                                : android.text.InputType.TYPE_CLASS_TEXT);
+                        edit.setText("");
+                        Log.i("IMETARGET", "CAPSENT=" + (on ? "ON" : "OFF"));
+                    } else if ("com.wrenboard.imetarget.PASSWORD".equals(a)) {
+                        boolean on = intent.getBooleanExtra("on", true);
+                        edit.setInputType(on
+                                ? (android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                                : (android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
+                        edit.setText("");
+                        Log.i("IMETARGET", "PASSWORD=" + (on ? "ON" : "OFF"));
+                    } else if ("com.wrenboard.imetarget.VISIBLEPASSWORD".equals(a)) {
+                        boolean on = intent.getBooleanExtra("on", true);
+                        edit.setInputType(on
+                                ? (android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                                : android.text.InputType.TYPE_CLASS_TEXT);
+                        edit.setText("");
+                        ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).restartInput(edit);
+                        Log.i("IMETARGET", "VISIBLEPASSWORD=" + (on ? "ON" : "OFF") + " APPLIED");
+                    } else if ("com.wrenboard.imetarget.SELECTALL".equals(a)) {
+                        edit.requestFocus();
+                        edit.selectAll();
+                        Log.i("IMETARGET", "SELECTALL=1");
+                    } else if ("com.wrenboard.imetarget.SELECT".equals(a)) {
+                        edit.requestFocus();
+                        int st = intent.getIntExtra("start", 0);
+                        int en = intent.getIntExtra("end", edit.getText().length());
+                        int len = edit.getText().length();
+                        if (st < 0) st = 0; if (en > len) en = len; if (st > en) st = en;
+                        edit.setSelection(st, en);
+                        Log.i("IMETARGET", "SELECT=" + st + "-" + en);
+                    } else if ("com.wrenboard.imetarget.NOLEARN".equals(a)) {
+                        boolean on = intent.getBooleanExtra("on", true);
+                        setMode(on ? MODE_NOLEARN : MODE_NORMAL);
+                    } else if ("com.wrenboard.imetarget.NOCORRECT".equals(a)) {
+                        boolean on = intent.getBooleanExtra("on", true);
+                        setMode(on ? MODE_NOCORRECT : MODE_NORMAL);
+                    } else if ("com.wrenboard.imetarget.REPORT".equals(a)) {
+                        // On-demand current-content read: FIELD= is otherwise only logged on
+                        // change, so an UNCHANGED field is invisible after a logcat clear.
+                        Log.i("IMETARGET", "FIELD=" + edit.getText().toString());
+                        Log.i("IMETARGET", "SELECTION=" + edit.getSelectionStart() + ":" + edit.getSelectionEnd());
                     } else if ("com.wrenboard.imetarget.SETCLIP".equals(a)) {
                         ClipboardManager cm =
                                 (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -53,7 +144,7 @@ public class TestInput extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
 
-        edit = new EditText(this);
+        edit = new GifEditText(this);
         edit.setBackgroundColor(Color.WHITE);
         edit.setTextColor(Color.BLACK);
         edit.setMinLines(10);
@@ -62,6 +153,16 @@ public class TestInput extends Activity {
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
             public void afterTextChanged(Editable s) {
                 Log.i("IMETARGET", "FIELD=" + s.toString());
+            }
+        });
+        // B2: editor actions (e.g. an IME sending ENTER/ACTION to the host) are invisible in
+        // FIELD= when the action leaves the text unchanged - log them so checks can prove
+        // "no host action was delivered", not just "host text did not change".
+        edit.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent event) {
+                Log.i("IMETARGET", "ACTION=" + actionId + (event != null ? " keycode=" + event.getKeyCode() : ""));
+                return false;
             }
         });
         root.addView(edit, new LinearLayout.LayoutParams(
@@ -84,11 +185,33 @@ public class TestInput extends Activity {
 
         IntentFilter f = new IntentFilter();
         f.addAction("com.wrenboard.imetarget.CLEAR");
+        f.addAction("com.wrenboard.imetarget.CAPSENT");
+        f.addAction("com.wrenboard.imetarget.PASSWORD");
+        f.addAction("com.wrenboard.imetarget.VISIBLEPASSWORD");
+        f.addAction("com.wrenboard.imetarget.SELECTALL");
+        f.addAction("com.wrenboard.imetarget.SELECT");
+        f.addAction("com.wrenboard.imetarget.NOLEARN");
+        f.addAction("com.wrenboard.imetarget.NOCORRECT");
         f.addAction("com.wrenboard.imetarget.SETCLIP");
+        f.addAction("com.wrenboard.imetarget.REPORT");
         registerReceiver(control, f, Context.RECEIVER_EXPORTED);
+
+        String mode = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_MODE, MODE_NORMAL);
+        if (MODE_NOLEARN.equals(mode)) {
+            edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                    | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        } else if (MODE_NOCORRECT.equals(mode)) {
+            // Email-variation field: mInputTypeNoAutoCorrect=true via isEmailVariation
+            // (InputAttributes) while suggestions stay shown - the production
+            // autocorrect-disabled-field condition the learn gate actually reads. The user
+            // pref_key_auto_correction toggle never reaches that gate (rev29 executed).
+            edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        }
 
         setContentView(root);
         edit.requestFocus();
+        Log.i("IMETARGET", "MODE=" + mode + " APPLIED");
         Log.i("IMETARGET", "READY");
     }
 

@@ -31,19 +31,20 @@ fun applyWindowColors(window: Window, @ColorInt color: Int, statusBar: Boolean) 
     window.navigationBarColor = color
 
     if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val view = window.decorView
-        val uiFlags = view.systemUiVisibility
-
         val luminance = sqrt(
             0.299 * android.graphics.Color.red(color) / 255.0
                     + 0.587 * android.graphics.Color.green(color) / 255.0
                     + 0.114 * android.graphics.Color.blue(color) / 255.0
         )
 
-        if (luminance > 0.5 && color != android.graphics.Color.TRANSPARENT) {
-            view.systemUiVisibility = uiFlags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        } else {
-            view.systemUiVisibility = uiFlags and (View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv())
+        // WrenBoard 1.4: set bar appearance via WindowInsetsControllerCompat. The deprecated
+        // systemUiVisibility read-modify-write clobbered the status-bar state enableEdgeToEdge
+        // set through the insets controller, leaving dark icons on the dark setup pages (s01/s03).
+        val lightBars = luminance > 0.5 && color != android.graphics.Color.TRANSPARENT
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightNavigationBars = lightBars
+        if(statusBar) {
+            controller.isAppearanceLightStatusBars = lightBars
         }
     }
 }
@@ -68,12 +69,21 @@ private var compatPaint = TextPaint().apply {
     textSize = 64f
 }
 private var compatCache = mutableMapOf<String, Int>()
+private var compatTextCache = mutableMapOf<String, String>()
+
+/** The string without U+FE0E/U+FE0F variation selectors. */
+private val String.withoutVariationSelectors: String get() = replace(Regex("[\uFE0E\uFE0F]"), "")
+
 private fun putCompatCache(emoji: String, compatTypeface: Typeface?): Int {
     compatPaint.typeface = compatTypeface
 
     return when {
         systemPaint.hasGlyph(emoji) -> 0
         compatPaint.hasGlyph(emoji) -> 1
+        // WrenBoard 1.3 (teardown item 34): fully-qualified emoji sequences end in U+FE0F, which the bundled
+        // subset font does not map, so hasGlyph failed (face in clouds rendered as a white square). Probe
+        // again without variation selectors; the font's GSUB ligates the core sequence.
+        emoji.contains('\uFE0F') && compatPaint.hasGlyph(emoji.withoutVariationSelectors) -> 1
         else -> 2
     }
 }
@@ -81,6 +91,17 @@ fun emojiNeedsCompat(emoji: String, compatTypeface: Typeface?): Boolean =
     compatCache.getOrPut(emoji) { putCompatCache(emoji, compatTypeface) } == 1
 fun emojiShouldShow(emoji: String, compatTypeface: Typeface?): Boolean =
     compatCache.getOrPut(emoji) { putCompatCache(emoji, compatTypeface) } != 2
+
+/** The string to render for [emoji] when drawing with the compat font: the original when the font covers it,
+ * otherwise the variation-selector-stripped form whose core sequence the font ligates (teardown item 34). */
+fun emojiCompatText(emoji: String, compatTypeface: Typeface?): String =
+    compatTextCache.getOrPut(emoji) {
+        if (compatTypeface != null && emoji.contains('\uFE0F')) {
+            compatPaint.typeface = compatTypeface
+            val stripped = emoji.withoutVariationSelectors
+            if (!compatPaint.hasGlyph(emoji) && compatPaint.hasGlyph(stripped)) stripped else emoji
+        } else emoji
+    }
 
 @Composable
 fun UixThemeWrapper(colorScheme: KeyboardColorScheme, content: @Composable () -> Unit) {

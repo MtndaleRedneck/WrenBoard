@@ -8,7 +8,11 @@ import org.futo.inputmethod.latin.settings.Settings
 
 object RowKeyListSerializer : SpacedListSerializer<Key>(KeyPathSerializer)
 
-const val NumberRowHeight: Double = 0.8
+// WrenBoard 1.4 SwiftKey parity (item 2): number row is 0.85 of the letter-row pitch (126px vs 149px at 480dpi).
+// SwiftKey parity (1.9 item 1): number row = 132 px = 46.93 dp pitch, arrow row = 109 px = 38.76 dp
+// pitch, both as fractions of the 55.1 dp letter-row pitch (LetterRowPitchDp).
+const val NumberRowHeight: Double = 46.93 / 55.1
+const val ArrowRowHeight: Double = 38.76 / 55.1
 
 enum class RowNumberRowMode(val displayByDefault: Boolean, val displayWhenExplicitlyActive: Boolean, val displayWhenExplicitlyInactive: Boolean) {
     Default(true, true, true),
@@ -106,11 +110,22 @@ data class Row(
     }
 }
 
+/**
+ * WrenBoard 1.2 (match SwiftKey): with shift on, the default number row keeps showing and
+ * typing 1 2 3 4 5 6 7 8 9 0, as it already did with caps lock. Reference: a SwiftKey screen recording
+ * shows digits on the number row with shift on and with caps lock on. Set to false for FUTO's shifted !@#$%^&*().
+ * Long-press on the number keys is unchanged.
+ */
+const val WrenShiftKeepsNumberRowDigits = true
+private const val FutoShiftedNumberRow = "!@#$%^&*()"
+private fun numberRowShifted(i: Int, c: Char): String =
+    if (WrenShiftKeepsNumberRowDigits) c.toString() else FutoShiftedNumberRow[i].toString()
+
 val DefaultNumberRow = Row(
     numbers = "1234567890".mapIndexed { i, c ->
         CaseSelector(
             normal = BaseKey(c.toString()),
-            shiftedManually = BaseKey("!@#$%^&*()"[i].toString()),
+            shiftedManually = BaseKey(numberRowShifted(i, c)),
             shiftLocked = BaseKey(c.toString())
         )
     }
@@ -120,27 +135,62 @@ val DefaultNumberRowClassic = Row(
     numbers = "1234567890".mapIndexed { i, c ->
         CaseSelector(
             normal = BaseKey(c.toString()),
-            shiftedManually = BaseKey("!@#$%^&*()"[i].toString()),
+            shiftedManually = BaseKey(numberRowShifted(i, c)),
             shiftLocked = BaseKey(c.toString())
         )
     },
-    rowHeight = 1.0,
+    // WrenBoard 1.4 SwiftKey parity (item 2): same 0.85 height as DefaultNumberRow. Runtime evidence:
+    // the number-row-mode pref falls back to CLASSIC (SettingsValues.java), so without this the 0.85
+    // target silently never applied (measured 147px = letter rows at 1080x2316/420, run 41311819398).
+    rowHeight = NumberRowHeight,
     attributes = KeyAttributes(
         width = KeyWidth.Grow
     )
 )
 
+// WrenBoard 1.4 SwiftKey parity (item 3): the 123 key
+// takes one regular key width (SwiftKey: 102px at 1080px wide) instead of the functional minimum (0.15),
+// freeing ~52px for the space bar. Clipboard long-press unchanged.
+private val WrenBottomSymbolsKey = BaseKey(
+    spec = "!text/keylabel_to_symbol|!code/key_switch_alpha_symbol",
+    moreKeys = SymbolsMoreKeys,
+    // KeyAttributes.plus resolves first-non-null, so the width override must come FIRST.
+    attributes = KeyAttributes(width = KeyWidth.Regular) + FunctionalAttributes
+)
+
+// WrenBoard 1.6 (item 10, pixel spec v1.1 item 67): SwiftKey's email (and web address) row is
+// 123 (113 px) | emoji | comma (mic kept) | space | @ | period | return (113 px). The 123 key keeps its
+// clipboard long-press and widens to the row's functional width (see LayoutEngine), the comma stays where
+// FUTO put the @, and the @ gets its own key right of the narrower space bar.
+private val WrenEmailBottomSymbolsKey = BaseKey(
+    spec = "!text/keylabel_to_symbol|!code/key_switch_alpha_symbol",
+    moreKeys = SymbolsMoreKeys,
+    attributes = KeyAttributes(width = KeyWidth.FunctionalKey) + FunctionalAttributes
+)
+
 val DefaultBottomRow = Row(
     bottom = listOf(
-        TemplateSymbolsKey,
+        FieldVariantKey(default = WrenBottomSymbolsKey, emailOrUrl = WrenEmailBottomSymbolsKey),
         TemplateActionKey,
-        ContextualKey(fallbackKey = BaseKey(",")),
+        FieldVariantKey(
+            default = ContextualKey(fallbackKey = BaseKey(",")),
+            emailOrUrl = BaseKey(",")
+        ),
         TemplateSpaceKey,
+        FieldVariantKey(emailOrUrl = WrenEmailAtKey),
         TemplateOptionalZWNJKey,
         TemplatePeriodKey,
         TemplateEnterKey
     )
 )
+
+// WrenBoard 1.6 (item 10): the field keyboards drawn as SwiftKey's compact 4x6 pad (number and phone fields).
+val KeyboardLayoutKind.isSwiftKeyPad: Boolean
+    get() = this == KeyboardLayoutKind.NumberBasic || this == KeyboardLayoutKind.Phone
+
+// SwiftKey's email row: 123 and return are 113 px keys at 1080 px (pixel spec v1.1 item 67); as a layout
+// cell (key + gap) that is 0.1106 of the keyboard width.
+const val SwiftKeyEmailFunctionalWidth: Float = 0.1106f
 
 enum class NumberRowMode {
     UserConfigurable,

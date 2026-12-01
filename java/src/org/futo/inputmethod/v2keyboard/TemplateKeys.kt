@@ -21,7 +21,7 @@ val FunctionalAttributes = KeyAttributes(
 )
 
 private val ShiftMoreKeys = listOf("!noPanelAutoMoreKey!", " |!code/key_capslock")
-private val SymbolsMoreKeys = listOf("!noPanelAutoMoreKey!", "!icon/action_clipboard_history|!code/action_clipboard_history")
+val SymbolsMoreKeys = listOf("!noPanelAutoMoreKey!", "!icon/action_clipboard_history|!code/action_clipboard_history")
 
 
 interface TemplatedKey : AbstractKey {
@@ -60,7 +60,8 @@ data class ShiftKey(
         ),
 
         shiftLocked = BaseKey(
-            spec = "!icon/shift_key_shifted|!code/key_shift",
+            // WrenBoard: caps lock has its own glyph (arrow + bar), distinct from one-shot upper
+            spec = "!icon/shift_key_locked|!code/key_shift",
             moreKeys = ShiftMoreKeys,
             attributes = KeyAttributes(style = KeyVisualStyle.StickyOn) + attributes + FunctionalAttributes
         ),
@@ -95,7 +96,8 @@ data class SymbolsKey(val attributes: KeyAttributes = KeyAttributes()) : Templat
     override val templateKey: Key = BaseKey(
         spec = "!text/keylabel_to_symbol|!code/key_switch_alpha_symbol",
         moreKeys = SymbolsMoreKeys,
-        hint = " ",
+        // WrenBoard P0-4: no hint override, so the key shows its long-press (clipboard) glyph the same way the
+        // comma shows the mic.
         attributes = attributes + FunctionalAttributes
     )
 }
@@ -110,7 +112,8 @@ data class AlphabetKey(val attributes: KeyAttributes = KeyAttributes()) : Templa
         // finger for the long-press timer is this one. It must carry the same clipboard long-press as 123.
         moreKeys = SymbolsMoreKeys,
         hint = " ",
-        attributes = attributes + FunctionalAttributes
+        // S9: SwiftKey shows lowercase "abc" on both symbol pages - don't uppercase on the shifted page
+        attributes = attributes + FunctionalAttributes + KeyAttributes(shiftable = false)
     )
 }
 val TemplateAlphabetKey = AlphabetKey()
@@ -179,8 +182,15 @@ data class EnterKey(
                     && !params.mId.passwordInput()
         val useShiftEnter = isShifted && hasOptionToMultiLine
 
+        // WrenBoard 1.6 (item 10, pixel spec v1.1 item 55): SwiftKey shows its plain return arrow, not a
+        // tick or a next arrow, in email / web address / number / phone fields. Go, search and send keep
+        // their own icons.
+        val swiftKeyFieldReturn = params.mId.mMode in SwiftKeyReturnArrowModes && params.mId.imeAction().let {
+            it == EditorInfo.IME_ACTION_DONE || it == EditorInfo.IME_ACTION_NEXT || it == EditorInfo.IME_ACTION_PREVIOUS
+        }
+
         // Icon, etc depend on editorInfo.
-        val icon = if (useShiftEnter)
+        val icon = if (useShiftEnter || swiftKeyFieldReturn)
             KeyboardIconsSet.NAME_ENTER_KEY
         else when (params.mId.imeAction()) {
             EditorInfo.IME_ACTION_UNSPECIFIED -> KeyboardIconsSet.NAME_ENTER_KEY
@@ -346,6 +356,55 @@ data class OptionalZWNJKey(
     }
 }
 
+/**
+ * WrenBoard 1.6 (item 10): a bottom-row slot whose key depends on the field, as in SwiftKey's email
+ * layout. [emailOrUrl] is used in email and web-address fields, [default] everywhere else; a null key
+ * leaves the slot out.
+ */
+@Serializable
+@SerialName("wren_field_variant")
+data class FieldVariantKey(
+    val default: Key? = null,
+    val emailOrUrl: Key? = null
+) : AbstractKey {
+    private fun selectKey(params: KeyboardParams): Key? =
+        if (params.mId.isEmailOrUrlField()) emailOrUrl else default
+
+    override fun countsToKeyCoordinate(params: KeyboardParams, row: Row, keyboard: Keyboard): Boolean =
+        selectKey(params)?.countsToKeyCoordinate(params, row, keyboard) ?: false
+
+    override fun computeData(
+        params: KeyboardParams,
+        row: Row,
+        keyboard: Keyboard,
+        coordinate: KeyCoordinate
+    ): ComputedKeyData? = selectKey(params)?.computeData(params, row, keyboard, coordinate)
+}
+
+/** Modes in which the enter key shows the return arrow instead of done/next (item 10). */
+val SwiftKeyReturnArrowModes = setOf(
+    KeyboardId.MODE_EMAIL, KeyboardId.MODE_URL, KeyboardId.MODE_NUMBER, KeyboardId.MODE_PHONE
+)
+
+fun KeyboardId.isEmailOrUrlField(): Boolean = mMode == KeyboardId.MODE_EMAIL || mMode == KeyboardId.MODE_URL
+
+/**
+ * SwiftKey's email-field @ key, right of the narrower space bar (pixel spec v1.1 item 67). It does not count
+ * towards key coordinates, so the comma keeps the mic and the period keeps its own long-press. The "…" hint
+ * marks its long-press: common address endings.
+ */
+val WrenEmailAtKey = BaseKey(
+    spec = "@",
+    hint = "\u2026",
+    moreKeys = listOf("!hasLabels!", ".com", ".net", ".org", ".edu", ".gov"),
+    attributes = KeyAttributes(
+        width = KeyWidth.Regular,
+        style = KeyVisualStyle.Normal,
+        moreKeyMode = MoreKeyMode.OnlyExplicit,
+        useKeySpecShortcut = false
+    )
+)
+
 val TemplateEnterKey = EnterKey()
 val TemplateActionKey = ActionKey()
 val TemplateContextualKey = ContextualKey()
@@ -387,12 +446,37 @@ data class TemplateCurrencyKey(val currency: String) : AbstractKey {
 }
 
 data class PeriodKey(
+    // WrenBoard 1.4: pin the legacy (alt-period-off) popup to the FUTO order ? , ! with a fixed column
+    // order. The unpinned auto layout derives item placement from the parent key's x and width, so the
+    // stage-A geometry (123-key shrink, wider pitch, no side padding) silently reordered it to ? ! ,
+    // (runs 41311819398/41315203139 vs baseline 41309528306). Restore verdict: Tab acceptance review,
+    // mail 01793544317987000000. "?" stays the default release item (harness legacy legs verify both).
+    // Scoped by the resolved texts table to locales that fall back to DEFAULT.json's period set
+    // (\, ! ?): hi/ne/ar/fa/ckb/new/hi__Latn ship their own morekeys_period overrides and keep the
+    // original auto behavior below.
     val default: AbstractKey = BaseKey(".", hint = ",!?"),
-    val alternative: AbstractKey = BaseKey(".", hint = ",!?",
+    val defaultPinned: AbstractKey = BaseKey(".", hint = ",!?",
         moreKeys = listOf(
-            "!text/keyspec_symbols_question",
+            "!fixedColumnOrder!3",
+            // designated default: releasing the long-press without sliding types '?' (Tab blocker,
+            // mail 01793553574906000000); the edge shift otherwise puts '!' under the finger
+            "!default!?",
             "!text/keyspec_comma",
             "!"),
+        attributes = KeyAttributes(moreKeyMode = MoreKeyMode.OnlyExplicit)
+    ),
+    val alternative: AbstractKey = BaseKey(".", hint = ",!?",
+        // WrenBoard P0-1: the quick period popup reads ! , . ? from left to right (as in SwiftKey), in a fixed
+        // order, with the period itself as one of the four items. This is the shipping default
+        // (pref_enable_alt_period_key defaults true). Owner decision, WhatsApp
+        // WHATEVER SWIFTKEY LOOKS LIKE"): '.' is the designated no-slide default; the pinned
+        // '? , !'/'?' set above stays available by turning the alt-period setting off.
+        moreKeys = listOf(
+            "!fixedColumnOrder!4",
+            "!",
+            "!text/keyspec_comma",
+            "!default!.",
+            "!text/keyspec_symbols_question"),
         attributes = KeyAttributes(moreKeyMode = MoreKeyMode.OnlyExplicit, fastMoreKeys = true)
     )
 ) : AbstractKey {
@@ -407,9 +491,13 @@ data class PeriodKey(
         row: Row,
         keyboard: Keyboard,
         coordinate: KeyCoordinate
-    ): ComputedKeyData? = when(params.mId.mAlternativePeriodKey) {
-        false -> default
-        true -> alternative
+    ): ComputedKeyData? = when {
+        params.mId.mAlternativePeriodKey -> alternative
+        // Locales with their own morekeys_period override keep FUTO's auto popup. Read the resolved
+        // texts table rather than a language list: hi__Latn, ckb and new also override (and future
+        // overrides are covered automatically); ur/hy/my fall back to DEFAULT and keep the pin.
+        params.mTextsSet.hasLocaleSpecificText("morekeys_period") -> default
+        else -> defaultPinned
     }.computeData(params, row, keyboard, coordinate)
 }
 

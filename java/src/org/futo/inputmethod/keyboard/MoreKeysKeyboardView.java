@@ -25,6 +25,7 @@ import android.graphics.drawable.Drawable;
 import android.util.AttributeSet;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
@@ -57,6 +58,7 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
     private int mActivePointerId;
 
     private final float sideAllowance;
+    private int originalPaddingLeft, originalPaddingTop, originalPaddingRight, originalPaddingBottom;
 
     protected MoreKeysKeyboardAccessibilityDelegate mAccessibilityDelegate;
 
@@ -79,6 +81,8 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
         sideAllowance = getResources().getDimension(
                 R.dimen.config_more_keys_keyboard_slide_allowance);
         mKeyDetector = new MoreKeysDetector(sideAllowance);
+        originalPaddingLeft = getPaddingLeft(); originalPaddingTop = getPaddingTop();
+        originalPaddingRight = getPaddingRight(); originalPaddingBottom = getPaddingBottom();
     }
 
     @Override
@@ -94,11 +98,73 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
     }
 
     @Override
+    protected void onDraw(final Canvas canvas) {
+        final Keyboard keyboard = getKeyboard();
+        if (!(keyboard instanceof MoreKeysKeyboard) || !((MoreKeysKeyboard)keyboard).mApprovedPeriodPopup) {
+            super.onDraw(canvas);
+            return;
+        }
+        final float dp = getResources().getDisplayMetrics().density;
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(0xFF333333);
+        canvas.drawRoundRect(0, 0, getWidth(), getHeight(), 5*dp, 5*dp, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp);
+        paint.setColor(0xFFBBBBBB);
+        canvas.drawRoundRect(dp/2, dp/2, getWidth()-dp/2, getHeight()-dp/2, 5*dp, 5*dp, paint);
+        paint.setStyle(Paint.Style.FILL);
+        final float top = 4f * dp, bottom = getHeight() - 4f * dp;
+        for (final Key key : keyboard.getSortedKeys()) {
+            final float left = getPaddingLeft()+key.getX();
+            final float right = left+key.getWidth();
+            if (key == mCurrentKey) {
+                paint.setShader(new android.graphics.LinearGradient(0, top, 0, bottom,
+                        0xF5646464, 0xF5373737, android.graphics.Shader.TileMode.CLAMP));
+                float inset = dp * 0.5f;
+                canvas.drawRoundRect(left+inset, top, right-inset, bottom, 5*dp, 5*dp, paint);
+                paint.setShader(null);
+                paint.setColor(0xFF181818);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp*0.5f);
+                canvas.drawRoundRect(left+inset, top, right-inset, bottom, 5*dp, 5*dp, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
+            paint.setColor(0xFFFF8710);
+            paint.setTypeface(android.graphics.Typeface.DEFAULT);
+            // The approved reference specifies visible glyph height, not a font-scale guess.
+            paint.setTextSize(31f * dp);
+            // Size the visible cap ink, independent of system font metrics.
+            final Rect capInk = new Rect();
+            paint.getTextBounds("!", 0, 1, capInk);
+            if(capInk.height() > 0) paint.setTextSize(paint.getTextSize() * (0.24f * getHeight()) / capInk.height());
+            paint.setTextAlign(Paint.Align.CENTER);
+            final String label = key.getLabel();
+            if (label != null) {
+                final Rect ink = new Rect();
+                paint.getTextBounds(label, 0, label.length(), ink);
+                canvas.drawText(label, (left+right)/2, getHeight() * 0.455f, paint);
+            }
+        }
+    }
+
+    @Override
     protected void onDrawKeyTopVisuals(final Key key, final Canvas canvas, final Paint paint,
            final KeyDrawParams params, final KeyDrawingConfiguration kdc,
                                        final int keyWidth, final int keyHeight) {
         if (!key.isSpacer() || mDivider == null) {
-            super.onDrawKeyTopVisuals(key, canvas, paint, params, kdc, keyWidth, keyHeight);
+            // S7: SwiftKey panel glyphs are ~1.8x the cap height, centered on the upper row
+            // of the two-row-tall cell.
+            final KeyDrawingConfiguration scaled = kdc.copy(
+                    kdc.getBackground(), kdc.getBackgroundPadding(), kdc.getBackgroundGap(),
+                    kdc.getIcon(), kdc.getHintIcon(), kdc.getLabel(), kdc.getHintLabel(),
+                    kdc.getTextColor(), kdc.getHintColor(),
+                    kdc.getTextSize() * 1.8f, kdc.getHintSize(),
+                    kdc.getTextTypeface(), kdc.getHintTypeface(),
+                    kdc.getCenteredHint(), kdc.getOutline(), false);
+            canvas.save();
+            canvas.translate(0, -keyHeight / 4.0f);
+            super.onDrawKeyTopVisuals(key, canvas, paint, params, scaled, keyWidth, keyHeight);
+            canvas.restore();
             return;
         }
         final int iconWidth = Math.min(mDivider.getIntrinsicWidth(), keyWidth);
@@ -111,6 +177,12 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
     @Override
     public void setKeyboard(final Keyboard keyboard) {
         super.setKeyboard(keyboard);
+        if (keyboard instanceof MoreKeysKeyboard && ((MoreKeysKeyboard)keyboard).mApprovedPeriodPopup) {
+            int inset = Math.round(4f * getResources().getDisplayMetrics().density);
+            setPadding(inset, 0, inset, 0);
+        } else {
+            setPadding(originalPaddingLeft, originalPaddingTop, originalPaddingRight, originalPaddingBottom);
+        }
         if (AccessibilityUtils.getInstance().isAccessibilityEnabled()) {
             if (mAccessibilityDelegate == null) {
                 mAccessibilityDelegate = new MoreKeysKeyboardAccessibilityDelegate(
@@ -158,7 +230,10 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
 
             mKeyDetector.setExtraAllowance(0);
         } else {
-            mOriginX = CoordinateUtils.x(touchOrigin) - getDefaultCoordX();
+            // WrenBoard P0-1: map the finger against the panel exactly where it is drawn. The old origin was taken
+            // from the touch point, so a panel that had been moved (clamped at the keyboard edge, or centred on the
+            // key rather than on the finger) typed a different key than the one highlighted under the finger.
+            mOriginX = (int)container.getX() - CoordinateUtils.x(mCoordinates) + container.getPaddingLeft();
 
             // For basing off of touch position: CoordinateUtils.y(touchOrigin) - container.getMeasuredHeight()
             // Using container Y instead though
@@ -171,6 +246,10 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
             mKeyDetector.setExtraAllowance(extraAllowance);
         }
         controller.onShowMoreKeysPanel(this);
+        if (org.futo.inputmethod.latin.BuildConfig.DEBUG) {
+            org.futo.inputmethod.latin.uix.WbDebug.logMoreKeys(this, getKeyboard(), mOriginX, mOriginY,
+                    CoordinateUtils.x(mCoordinates), CoordinateUtils.y(mCoordinates), parentView);
+        }
         final MoreKeysKeyboardAccessibilityDelegate accessibilityDelegate = mAccessibilityDelegate;
         if (accessibilityDelegate != null
                 && AccessibilityUtils.getInstance().isAccessibilityEnabled()) {
@@ -185,16 +264,43 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
         return ((MoreKeysKeyboard)getKeyboard()).getDefaultCoordX();
     }
 
+    // WrenBoard 1.4: state for the designated-default ("!default!") no-slide handling
+    private int mDownX;
+    private int mDownY;
+    private boolean mMovedAfterDown;
+    private int mTouchSlop = -1;
+
+    private Key getDesignatedDefaultKey() {
+        return ((MoreKeysKeyboard)getKeyboard()).getDesignatedDefaultKey();
+    }
+
     @Override
     public void onDownEvent(final int x, final int y, final int pointerId, final long eventTime) {
         mActivePointerId = pointerId;
-        mCurrentKey = detectKey(x, y);
+        mDownX = x;
+        mDownY = y;
+        mMovedAfterDown = false;
+        if (mTouchSlop < 0) {
+            mTouchSlop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        }
+        // A popup with a designated default selects it on open, even when the panel's edge
+        // shift has moved another item under the finger (legacy period popup at the right edge).
+        final Key designated = getDesignatedDefaultKey();
+        mCurrentKey = (designated != null) ? selectKey(designated) : detectKey(x, y);
     }
 
     @Override
     public void onMoveEvent(final int x, final int y, final int pointerId, final long eventTime) {
         if (mActivePointerId != pointerId) {
             return;
+        }
+        if (getDesignatedDefaultKey() != null && !mMovedAfterDown) {
+            final int dx = x - mDownX;
+            final int dy = y - mDownY;
+            if (dx * dx + dy * dy <= mTouchSlop * mTouchSlop) {
+                return; // sub-slop wobble keeps the designated default selected
+            }
+            mMovedAfterDown = true;
         }
         final boolean hasOldKey = (mCurrentKey != null);
         mCurrentKey = detectKey(x, y);
@@ -209,9 +315,15 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
         if (mActivePointerId != pointerId) {
             return;
         }
-        // Calling {@link #detectKey(int,int,int)} here is harmless because the last move event and
-        // the following up event share the same coordinates.
-        mCurrentKey = detectKey(x, y);
+        final Key designated = getDesignatedDefaultKey();
+        if (designated != null && !mMovedAfterDown) {
+            // Released without sliding: type the designated default item.
+            mCurrentKey = designated;
+        } else {
+            // Calling {@link #detectKey(int,int,int)} here is harmless because the last move event
+            // and the following up event share the same coordinates.
+            mCurrentKey = detectKey(x, y);
+        }
         if (mCurrentKey != null) {
             updateReleaseKeyGraphics(mCurrentKey);
             onKeyInput(mCurrentKey, x, y);
@@ -239,8 +351,11 @@ public class MoreKeysKeyboardView extends KeyboardView implements MoreKeysPanel 
     }
 
     private Key detectKey(int x, int y) {
+        return selectKey(mKeyDetector.detectHitKey(x, y));
+    }
+
+    private Key selectKey(final Key newKey) {
         final Key oldKey = mCurrentKey;
-        final Key newKey = mKeyDetector.detectHitKey(x, y);
         if (newKey == oldKey) {
             return newKey;
         } else {

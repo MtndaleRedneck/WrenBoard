@@ -16,7 +16,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment.Companion.CenterVertically
@@ -28,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import org.futo.inputmethod.latin.ATLCompat
@@ -38,6 +38,7 @@ import org.futo.inputmethod.latin.uix.SYSTEM_VOICE_INPUT_PACKAGE
 import org.futo.inputmethod.latin.uix.TextEditPopupActivity
 import org.futo.inputmethod.latin.uix.USE_SYSTEM_VOICE_INPUT
 import org.futo.inputmethod.latin.uix.settings.NavigationItem
+import org.futo.inputmethod.latin.uix.settings.findActivity
 import org.futo.inputmethod.latin.uix.settings.useDataStore
 
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -57,6 +58,8 @@ import org.futo.inputmethod.updates.LAST_UPDATE_CHECK_RESULT
 import org.futo.inputmethod.updates.SKIPPED_UPDATE_VERSION
 import org.futo.inputmethod.updates.UpdateResult
 import org.futo.inputmethod.updates.UpdatesCard
+import org.futo.inputmethod.updates.WrenFeedbackCard
+import org.futo.inputmethod.updates.WrenUpdatesCard
 import org.futo.inputmethod.updates.openManualUpdateCheck
 
 val DictionaryOnboardingDone = SettingsKey(booleanPreferencesKey("dictionary_onboarding_done"), false)
@@ -200,63 +203,90 @@ fun HomeScreen(navController: NavHostController = rememberNavController()) {
     val isDeveloper = useDataStoreValue(IS_DEVELOPER)
     val isPaid = useDataStoreValue(IS_ALREADY_PAID)
 
-    // Upfront dictionary: offer the personal dictionary once, on first entry
-    val (dictOnboardingDone, setDictOnboardingDone) = useDataStore(
-        key = DictionaryOnboardingDone.key, default = DictionaryOnboardingDone.default
-    )
-    LaunchedEffect(Unit) {
-        if(!dictOnboardingDone) {
-            setDictOnboardingDone(true)
-            navController.navigate("pdict")
-        }
-    }
+    // WrenBoard 1.2: Settings opens straight to its home. The 1.x "upfront dictionary" step that
+    // opened the Personal dictionary once on first entry is gone (it was WrenBoard's, not FUTO's); the Personal
+    // dictionary page itself is still in Settings. DictionaryOnboardingDone is no longer read.
 
     // Prompt on entry when a newer version is known and not skipped
     val (updateInfo, _) = useDataStore(key = LAST_UPDATE_CHECK_RESULT, default = "")
     val (skippedVersion, _) = useDataStore(key = SKIPPED_UPDATE_VERSION, default = -1)
     LaunchedEffect(updateInfo, skippedVersion) {
         val result = UpdateResult.fromString(updateInfo)
-        if(result != null && result.isNewer() && result.nextVersion != skippedVersion) {
+        if(result != null && result.isNewer() && result.nextVersion != skippedVersion
+            && org.futo.inputmethod.latin.uix.settings.UpdateStatus.promptedVersion != result.nextVersion) {
+            org.futo.inputmethod.latin.uix.settings.UpdateStatus.promptedVersion = result.nextVersion
             navController.navigate("update")
         }
     }
 
+    val wrenLook = useDataStoreValue(org.futo.inputmethod.latin.uix.settings.WrenSettingsStyle)
     Column {
+        if(wrenLook) {
+            // WrenBoard 1.6 (item 11, mock-up 01): a fixed top bar with back and search; the list scrolls under it.
+            org.futo.inputmethod.latin.uix.settings.WrenTopBar(
+                stringResource(R.string.wren_home_title),
+                onBack = { context.findActivity()?.finish() },
+                onSearch = { navController.navigate("search") }
+            )
+        }
         Column(
             modifier = Modifier
                 .weight(1.0f)
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
         ) {
-            Spacer(modifier = Modifier.height(24.dp))
-            Row(Modifier.padding(16.dp)) {
-                Text(stringResource(R.string.english_ime_settings), style = Typography.Heading.Medium, modifier = Modifier
-                    .align(CenterVertically)
-                    .weight(1.0f))
+            if(!wrenLook) {
+                Spacer(modifier = Modifier.height(24.dp))
+                Row(Modifier.padding(16.dp)) {
+                    Text(stringResource(R.string.english_ime_settings),
+                        style = if(useDataStoreValue(org.futo.inputmethod.latin.uix.settings.WrenSettingsStyle))
+                            Typography.Heading.Medium.copy(fontSize = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                        else Typography.Heading.Medium,
+                        modifier = Modifier
+                        .align(CenterVertically)
+                        .weight(1.0f))
 
-                Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(4.dp))
 
-                IconButton(onClick = {
-                    navController.navigate("search")
-                }) {
-                    Icon(Icons.Default.Search, contentDescription = stringResource(
-                        R.string.settings_search_menu_title
-                    ))
+                    IconButton(onClick = {
+                        navController.navigate("search")
+                    }) {
+                        Icon(Icons.Default.Search, contentDescription = stringResource(
+                            R.string.settings_search_menu_title
+                        ), tint = if(useDataStoreValue(org.futo.inputmethod.latin.uix.settings.WrenSettingsStyle))
+                            androidx.compose.material3.MaterialTheme.colorScheme.primary
+                        else androidx.compose.material3.LocalContentColor.current)
+                    }
                 }
+
             }
-
             ConditionalMigrateUpdateNotice()
-            ConditionalUnpaidNoticeWithNav(navController)
+            val wrenStyle = useDataStoreValue(org.futo.inputmethod.latin.uix.settings.WrenSettingsStyle)
+            if(wrenStyle) {
+                // WrenBoard 1.6: eleven pages plus the FUTO entry; FUTO's paid-version notice and FUTO's update
+                // check live under FUTO (automatic checks and the update prompt keep running).
+                WrenHomeList()
+                // WrenBoard 1.6: the Feedback & bugs and Updates cards sit directly at the bottom of
+                // the home page, Feedback first, then Updates with the version line. Not in a sub-page, not in FUTO.
+                WrenFeedbackCard(navController)
+                WrenUpdatesCard(navController)
+            } else {
+                ConditionalUnpaidNoticeWithNav(navController)
 
-            HomeScreenLite.render(showTitle = false)
+                HomeScreenLite.render(showTitle = false)
 
-            UpdatesCard(navController)
-            FeedbackCard()
+                UpdatesCard(navController)
+                FeedbackCard(navController)
+            }
 
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            if(isPaid || LocalInspectionMode.current) {
+            // WrenBoard 1.3 (teardown item 41): in Wren style the paid-version notice lives on the FUTO page
+            // next to the Payment row; FUTO style keeps it here. (Both sides concluded moving a notice is not
+            // removing or obscuring Licensor functionality under the FUTO Source First License 1.1-kb; that
+            // conclusion is an interpretation of the clause, not legal advice.)
+            if(!wrenStyle && (isPaid || LocalInspectionMode.current)) {
                 Text(
                     stringResource(R.string.payment_paid_version_indicator),
                     style = Typography.SmallMl,
@@ -266,23 +296,22 @@ fun HomeScreen(navController: NavHostController = rememberNavController()) {
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            Text(
+            // In the WrenBoard look the version line is inside the Updates card.
+            if(!wrenStyle) Text(
                 "v${BuildConfig.VERSION_NAME}",
                 style = Typography.Small,
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.height(32.dp))
-        }
-        TextButton(onClick = {
-            val intent = Intent()
-            intent.setClass(context, TextEditPopupActivity::class.java)
-            intent.setFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            )
-            context.startActivity(intent)
-        }, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.settings_try_typing_here), color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(if(wrenStyle) 12.dp else 32.dp))
+            if(wrenStyle) {
+                // WrenBoard 1.6: home has no fixed band above the try-keyboard
+                // button; the list runs under it. Only the end of the list gets padding, so the Updates card can
+                // still be scrolled clear of the button: 16 + 12 dp above, plus 56 dp here, is the mock-up's
+                // 84 dp = 12 dp gap + the button's 72 dp (56 dp + 16 dp margin).
+                val fabInset = org.futo.inputmethod.latin.uix.settings.LocalSettingsFabInset.current
+                if(fabInset > 0.dp) Spacer(modifier = Modifier.height(fabInset + 16.dp))
+            }
         }
     }
 }

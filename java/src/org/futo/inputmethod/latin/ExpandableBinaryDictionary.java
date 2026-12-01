@@ -288,11 +288,27 @@ abstract public class ExpandableBinaryDictionary extends Dictionary {
     }
 
     private void updateDictionaryWithWriteLock(@Nonnull final Runnable updateTask) {
+        updateDictionaryWithWriteLock(updateTask, 0);
+    }
+
+    private void updateDictionaryWithWriteLock(@Nonnull final Runnable updateTask,
+            final int learnTraceId) {
         reloadDictionaryIfRequired();
         final Runnable task = new Runnable() {
             @Override
             public void run() {
+                final boolean traceThisDict =
+                        BuildConfig.DEBUG && Dictionary.TYPE_USER_HISTORY.equals(mDictType)
+                                && learnTraceId != 0;
+                if (traceThisDict) {
+                    Log.i("WBDBG", "STARTER writeTaskStart id=" + learnTraceId + " at "
+                            + android.os.SystemClock.uptimeMillis());
+                }
                 if (getBinaryDictionary() == null) {
+                    if (traceThisDict) {
+                        Log.i("WBDBG", "STARTER writeDropped-nullDict id=" + learnTraceId + " at "
+                                + android.os.SystemClock.uptimeMillis());
+                    }
                     return;
                 }
                 runGCIfRequiredLocked(true /* mindsBlockByGC */);
@@ -380,6 +396,8 @@ abstract public class ExpandableBinaryDictionary extends Dictionary {
      */
     public void updateEntriesForWord(@Nonnull final NgramContext ngramContext,
             final String word, final boolean isValidWord, final int count, final int timestamp) {
+        final int learnTraceId = BuildConfig.DEBUG
+                ? org.futo.inputmethod.engine.general.WrenLearnTrace.id() : 0;
         updateDictionaryWithWriteLock(new Runnable() {
             @Override
             public void run() {
@@ -387,14 +405,19 @@ abstract public class ExpandableBinaryDictionary extends Dictionary {
                 if (binaryDictionary == null) {
                     return;
                 }
-                if (!binaryDictionary.updateEntriesForWordWithNgramContext(ngramContext, word,
-                        isValidWord, count, timestamp)) {
+                final boolean updated = binaryDictionary.updateEntriesForWordWithNgramContext(
+                        ngramContext, word, isValidWord, count, timestamp);
+                if (!updated) {
                     if (DEBUG) {
                         Log.e(TAG, "Cannot update counter. dictionary: " + mDictName);
                     }
+                } else if (BuildConfig.DEBUG && Dictionary.TYPE_USER_HISTORY.equals(mDictType)
+                        && learnTraceId != 0) {
+                    Log.i("WBDBG", "STARTER stored id=" + learnTraceId + " at "
+                            + android.os.SystemClock.uptimeMillis());
                 }
             }
-        });
+        }, learnTraceId);
     }
 
     /**
@@ -736,9 +759,16 @@ abstract public class ExpandableBinaryDictionary extends Dictionary {
         }
         loadBinaryDictionaryLocked();
         final BinaryDictionary binaryDictionary = getBinaryDictionary();
-        return binaryDictionary != null && isValidDictionaryLocked()
+        final boolean restored = binaryDictionary != null && isValidDictionaryLocked()
                 && matchesExpectedBinaryDictFormatVersionForThisType(
                         binaryDictionary.getFormatVersion());
+        if (restored) {
+            // The restore already reported success, so without this line the fallback would
+            // leave the pre-restore words in place with no trace. Diagnostic only, by design:
+            // no word contents, no file paths, no dialog.
+            Log.w(TAG, "Restored dictionary failed to open; reverted to the retained pre-restore copy");
+        }
+        return restored;
     }
 
     /**

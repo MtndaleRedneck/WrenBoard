@@ -7,7 +7,7 @@ on:
         required: false
         default: ""
       focus:
-        description: "learn = only the learn-restore and the real-learned-data export/fresh-install legs"
+        description: "learn = learn-restore + real-data export legs; upgrade = published 1.1 -> branch APK install-over data preservation; userdict = synthetic user-dictionary provider probe only (no other legs)"
         required: false
         default: ""
 permissions:
@@ -49,6 +49,13 @@ jobs:
           echo "Using build run $RID"
           gh run download "$RID" -n WrenBoard-baseline-apk -D apk
           ls -la apk/
+      - name: Get published 1.1 APK (upgrade focus only; the v1.0.0 release asset is retired)
+        if: inputs.focus == 'upgrade'
+        run: |
+          mkdir -p apk10
+          curl -L -o apk10/WrenBoard-1.1.apk https://github.com/MtndaleRedneck/WrenBoard/releases/download/v1.1.0/WrenBoard-1.1.apk
+          echo "6b665ec1622b72443a1436271f18899539efbd89fb675fc860241d6220411a2b  apk10/WrenBoard-1.1.apk" | sha256sum -c -
+          ls -la apk10/
       - name: Generate import-regression fixtures
         run: python3 tools/make_fixtures.py tools/ime-target/fixtures
       - name: Build ime-target APK (deterministic EditText target)
@@ -68,8 +75,11 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: Nexus 6
+          ram-size: 4096M
+          heap-size: 576M
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash tools/ime-verify.sh apk/*.apk tools/ime-target/out/imetarget.apk
+          script: if [ "$WB_FOCUS" = upgrade ]; then bash tools/ime-verify.sh apk10/*.apk tools/ime-target/out/imetarget.apk apk/*.apk; else bash tools/ime-verify.sh apk/*.apk tools/ime-target/out/imetarget.apk; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

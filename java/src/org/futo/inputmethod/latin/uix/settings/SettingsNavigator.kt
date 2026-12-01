@@ -1,7 +1,14 @@
 package org.futo.inputmethod.latin.uix.settings
 
+import androidx.activity.compose.BackHandler
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.navigation.NavGraphBuilder
@@ -22,6 +29,16 @@ import org.futo.inputmethod.latin.uix.SettingsExporter.ExportingMenu
 import org.futo.inputmethod.latin.uix.actions.AllActions
 import org.futo.inputmethod.latin.uix.settings.pages.ActionEditorScreen
 import org.futo.inputmethod.latin.uix.settings.pages.ActionsScreen
+import org.futo.inputmethod.latin.uix.settings.pages.WrenAboutMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenTypingMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenEmojiMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenVoiceMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenToolbarMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenLayoutMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenSoundMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenBackupMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenAdvancedMenu
+import org.futo.inputmethod.latin.uix.settings.pages.WrenFutoMenu
 import org.futo.inputmethod.latin.uix.settings.pages.AdvancedParametersScreen
 import org.futo.inputmethod.latin.uix.settings.pages.AlreadyPaidDialog
 import org.futo.inputmethod.latin.uix.settings.pages.BlacklistScreen
@@ -110,7 +127,18 @@ val SettingsMenus = listOf(
     HelpMenu,
     MiscMenu,
     CreditsScreenLite,
-    IMESettingsMenu
+    IMESettingsMenu,
+    WrenAboutMenu,
+    WrenTypingMenu,
+    WrenEmojiMenu,
+    WrenVoiceMenu,
+    org.futo.inputmethod.latin.uix.settings.pages.WrenRichInputMenu,
+    WrenToolbarMenu,
+    WrenLayoutMenu,
+    WrenSoundMenu,
+    WrenBackupMenu,
+    WrenAdvancedMenu,
+    WrenFutoMenu
 ) + AllActions.mapNotNull { it.settingsMenu } + SettingsByLanguage.values
 
 
@@ -128,6 +156,10 @@ fun SettingsNavigator(
     navController: NavHostController = rememberNavController()
 ) {
     val nav = navController
+    val entry = navController.currentBackStackEntryAsState().value
+    BackHandler(enabled = entry != null && navController.previousBackStackEntry != null) {
+        navController.popBackStack()
+    }
     CompositionLocalProvider(LocalNavController provides navController) {
         NavHost(
             navController = navController,
@@ -135,7 +167,12 @@ fun SettingsNavigator(
             enterTransition = { EnterTransition.None },
             exitTransition = { ExitTransition.None },
             popEnterTransition = { EnterTransition.None },
-            popExitTransition = { ExitTransition.None }
+            popExitTransition = { ExitTransition.None },
+            // Navigation 2.10 has separate predictive-pop defaults. Disable those too:
+            // ordinary pop transitions alone do not prevent the outgoing page shrinking
+            // over home during system Back.
+            predictivePopEnterTransition = { EnterTransition.None },
+            predictivePopExitTransition = { ExitTransition.None }
         ) {
             with(NavGraphBuilderWrapper(this)) {
                 composable<Route.AddLayout> { SelectLayoutsScreen(nav, it.lang.toLocale()) }
@@ -159,7 +196,7 @@ fun SettingsNavigator(
             }
             composable("home") { HomeScreen(navController) }
             composable("search") { SearchScreen(navController) }
-            composable("languages") { LanguagesScreen(navController) }
+            composable("languages") { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { LanguagesScreen(navController) } }
             composable("addLanguage") { SelectLanguageScreen(navController) }
             composable("pdict") {
                 PersonalDictionaryLanguageList()
@@ -171,7 +208,7 @@ fun SettingsNavigator(
             }
             composable("keyboardAndTyping") { KeyboardAndTypingScreen(navController) }
             composable("resize") { ResizeScreen(navController) }
-            composable("themes") { ThemeScreen(navController) }
+            composable("themes") { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { ThemeScreen(navController) } }
             composable("developer") { DeveloperScreen(navController) }
             composable("devtextedit") { DevEditTextVariationsScreen(navController) }
             composable("devbuggytextedit") { BuggyTextEditVariations(navController) }
@@ -186,6 +223,8 @@ fun SettingsNavigator(
             composable("credits") { CreditsScreen(navController) }
             composable("exportingcfg") { ExportingMenu(navController) }
             composable("kasroz") { KASROZMenu() }
+
+            composable("feedback") { org.futo.inputmethod.updates.FeedbackScreen(navController) }
             dialog("update") {
                 UpdateDialog(navController = navController)
             }

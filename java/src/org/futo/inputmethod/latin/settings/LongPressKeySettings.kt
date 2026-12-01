@@ -37,7 +37,12 @@ fun LongPressKey.description(resources: Resources): String {
 
 val LongPressKeyLayoutSetting = SettingsKey(
     stringPreferencesKey("longPressKeyOrdering"),
-    "${LongPressKey.LanguageKeys.ordinal},${LongPressKey.Numbers.ordinal},${LongPressKey.Symbols.ordinal},${LongPressKey.QuickActions.ordinal},${LongPressKey.MiscLetters.ordinal}"
+    // SwiftKey list item 8: accents (LanguageKeys) out of the default long-press categories.
+    // WrenBoard 1.6 item 8 (approved mock-up 08): like SwiftKey with accents off, holding a letter gives only
+    // the symbol shown on it (e -> ~). Quick actions and the extra letters are off by default too; all of
+    // them can still be switched back on in the existing long-press settings. Numbers only appear when the
+    // number row is off (MoreKeysBuilder), as in SwiftKey.
+    "${LongPressKey.Numbers.ordinal},${LongPressKey.Symbols.ordinal}"
 )
 
 fun String.toLongPressKeyLayoutItems(): List<LongPressKey> {
@@ -54,13 +59,16 @@ fun List<LongPressKey>.toEncodedString(): String {
     }
 }
 
-data class LongPressKeySettings(val currentOrder: List<LongPressKey>, val showHints: Boolean) {
+val ClipboardOn123Setting = SettingsKey(androidx.datastore.preferences.core.booleanPreferencesKey("wren_clipboard_on_123"), true)
+
+data class LongPressKeySettings(val currentOrder: List<LongPressKey>, val showHints: Boolean, val clipboardOn123: Boolean = true) {
     companion object {
         @JvmStatic
         fun load(context: Context): LongPressKeySettings =
             LongPressKeySettings(
                 context.getSettingBlocking(LongPressKeyLayoutSetting).toLongPressKeyLayoutItems(),
-                context.getSettingBlocking(KeyHintsSetting)
+                context.getSettingBlocking(KeyHintsSetting),
+                context.getSettingBlocking(ClipboardOn123Setting)
             )
 
         @JvmStatic

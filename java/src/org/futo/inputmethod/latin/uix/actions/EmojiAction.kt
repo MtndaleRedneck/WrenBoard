@@ -112,6 +112,7 @@ import org.futo.inputmethod.latin.uix.LocalKeyboardScheme
 import org.futo.inputmethod.latin.uix.LocalManager
 import org.futo.inputmethod.latin.uix.PersistentActionState
 import org.futo.inputmethod.latin.uix.SettingsKey
+import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.actions.emoji.EmojiItem
 import org.futo.inputmethod.latin.uix.actions.emoji.EmojiView
 import org.futo.inputmethod.latin.uix.settings.useDataStore
@@ -1042,8 +1043,6 @@ class PersistentEmojiState : PersistentActionState {
             val supplementalEmoteText = context.resources.openRawResource(R.raw.supplemental_emotes)
                 .bufferedReader().readText()
 
-            val compatTypeface = context.compatEmojiTypeface
-
             withContext(Dispatchers.Default) {
                 val emojiData = Json.parseToJsonElement(text).jsonArray.toList()
                 val supplementalEmoteData = Json.parseToJsonElement(supplementalEmoteText).jsonArray
@@ -1063,10 +1062,8 @@ class PersistentEmojiState : PersistentActionState {
                     val aliases = it.jsonObject["aliases"]?.jsonArray?.map { it.jsonPrimitive.content }
                         ?.toList() ?: listOf()
 
-                    val supported = when {
-                        category == "ASCII" -> true
-                        else -> emojiShouldShow(emoji, compatTypeface)
-                    }
+                    // Rendering support must not silently remove selectable emoji.
+                    val supported = true
 
                     if(!supported) {
                         null
@@ -1165,7 +1162,11 @@ val EmojiAction = Action(
 
         state
     },
-    windowImpl = { manager, persistentState ->
+    windowImpl = windowImpl@{ manager, persistentState ->
+        // WrenBoard 1.2: SwiftKey-style emoji panel (WrenEmoji.kt); FUTO's panel stays behind the setting.
+        if (manager.getContext().getSetting(org.futo.inputmethod.latin.uix.actions.clipboard.WrenSwiftKeyPanels)) {
+            return@windowImpl WrenEmojiWindow(manager)
+        }
         object : ActionWindow() {
             private val searchText = mutableStateOf("")
             private val searching = mutableStateOf(false)

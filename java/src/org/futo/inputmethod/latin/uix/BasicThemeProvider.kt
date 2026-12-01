@@ -167,6 +167,9 @@ class BasicThemeProvider(val context: Context, val colorScheme: KeyboardColorSch
     override var typefaceOverride: Typeface? = null
     override val themeTypeface: Typeface?
 
+    override val keyTextSizeMultiplier: Float
+        get() = colorScheme.extended.advancedThemeOptions.textSizeMultiplier
+
     val kdcMatcher = AdvancedThemeMatcher(context, this, colorScheme)
     override fun selectKeyDrawingConfiguration(
         keyboard: Keyboard?,
@@ -181,6 +184,9 @@ class BasicThemeProvider(val context: Context, val colorScheme: KeyboardColorSch
     ): KeyBackground = kdcMatcher.matchKeyPopup(keyboard, key)?.let {
         if(it.foregroundColor == null) it.copy(foregroundColor = keyFeedback.foregroundColor) else it
     } ?: keyFeedback
+
+    override val gestureTrailEndColor: Int?
+        get() = if(colorScheme.primary == Color(0xFFFF8710)) 0xFFF9ED32.toInt() else null
 
     private val colors: HashMap<Int, Int> = HashMap()
     override fun getColor(i: Int): Int? {
@@ -367,11 +373,12 @@ class BasicThemeProvider(val context: Context, val colorScheme: KeyboardColorSch
         colors[R.styleable.Keyboard_Key_keyShiftedLetterHintInactivatedColor] = onKeyColorHalf
         colors[R.styleable.Keyboard_Key_keyShiftedLetterHintActivatedColor] = onKeyColorHalf
         colors[R.styleable.MainKeyboardView_languageOnSpacebarTextColor] = onKeyColorHalf
-        colors[R.styleable.MainKeyboardView_gestureTrailColor] = primary
+        colors[R.styleable.MainKeyboardView_gestureTrailColor] = if(gestureTrailEndColor != null) 0xFFF65600.toInt() else primary
         colors[R.styleable.MainKeyboardView_slidingKeyInputPreviewColor] = primary
 
         addIcon(KeyboardIconsSet.NAME_SHIFT_KEY, R.drawable.shift, onKeyColor)
         addIcon(KeyboardIconsSet.NAME_SHIFT_KEY_SHIFTED, R.drawable.shiftshifted, onKeyColor)
+        addIcon(KeyboardIconsSet.NAME_SHIFT_KEY_LOCKED, R.drawable.shift_locked, onKeyColor)
         addIcon(KeyboardIconsSet.NAME_DELETE_KEY, R.drawable.delete, onKeyColor)
         addIcon(KeyboardIconsSet.NAME_SETTINGS_KEY, R.drawable.settings, onKeyColor)
         addIcon(KeyboardIconsSet.NAME_SPACE_KEY, null, onKeyColor)
@@ -387,23 +394,23 @@ class BasicThemeProvider(val context: Context, val colorScheme: KeyboardColorSch
         addIcon(KeyboardIconsSet.NAME_NEXT_KEY, R.drawable.sym_keyboard_next_lxx_light, enterKeyForeground)
         addIcon(KeyboardIconsSet.NAME_DONE_KEY, R.drawable.sym_keyboard_done_lxx_light, enterKeyForeground)
         addIcon(KeyboardIconsSet.NAME_PREVIOUS_KEY, R.drawable.sym_keyboard_previous_lxx_light, enterKeyForeground)
-        addIcon(KeyboardIconsSet.NAME_TAB_KEY, R.drawable.sym_keyboard_tab_holo_dark, onKeyColor) // TODO: Correct tint
+        addIcon(KeyboardIconsSet.NAME_TAB_KEY, R.drawable.wren_ic_tab_key, onKeyColor)
         addIcon(KeyboardIconsSet.NAME_ZWNJ_KEY, R.drawable.sym_keyboard_zwnj_lxx_dark, onKeyColor)
         addIcon(KeyboardIconsSet.NAME_ZWJ_KEY, R.drawable.sym_keyboard_zwj_lxx_dark, onPrimary)
         addIcon(KeyboardIconsSet.NAME_NUMPAD, R.drawable.numpad, onKeyColor)
         addIcon(KeyboardIconsSet.NAME_JAPANESE_KEY, R.drawable.japanesekey, onKeyColor)
 
-        addIcon(KeyboardIconsSet.NAME_EMOJI_ACTION_KEY, R.drawable.smile, onPrimary)
-        addIcon(KeyboardIconsSet.NAME_EMOJI_NORMAL_KEY, R.drawable.smile, onKeyColor)
+        addIcon(KeyboardIconsSet.NAME_EMOJI_ACTION_KEY, R.drawable.wren18_emoji_key, onPrimary)
+        addIcon(KeyboardIconsSet.NAME_EMOJI_NORMAL_KEY, R.drawable.wren18_emoji_key, onKeyColor)
 
         // Add by name (action_emoji)
         AllActionsMap.forEach { (i, it) ->
-            addIcon("action_${i}", it.icon, onKeyColor)
+            addIcon("action_${i}", if(it == org.futo.inputmethod.latin.uix.actions.EmojiAction) R.drawable.wren18_emoji_key else it.icon, onKeyColor)
         }
 
         // Add by id (action_0)
         AllActions.forEachIndexed { i, it ->
-            addIcon("action_${i}", it.icon, onKeyColor)
+            addIcon("action_${i}", if(it == org.futo.inputmethod.latin.uix.actions.EmojiAction) R.drawable.wren18_emoji_key else it.icon, onKeyColor)
         }
 
         if(!showKeyHints) {

@@ -14,7 +14,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import org.futo.inputmethod.latin.uix.TextEditPopupActivity
+import org.futo.inputmethod.latin.R
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.MutableState
@@ -27,6 +39,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.ComposeNavigator
 import androidx.navigation.compose.DialogNavigator
+import androidx.navigation.compose.currentBackStackEntryAsState
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
@@ -174,20 +187,74 @@ class SettingsActivity : ComponentActivity(), DynamicThemeProviderOwner {
         setContent {
             DataStoreCacheProvider {
                 SharedPrefsCacheProvider {
-                    UixThemeAuto {
+                    WrenSettingsTheme {
                         Surface(
                             modifier = Modifier
                                 .fillMaxSize(),
                             color = MaterialTheme.colorScheme.background
                         ) {
+                            // Surface lays its children out with propagateMinConstraints, which centred the
+                            // status-bar strip mid-screen; a plain Box keeps it at the top.
+                            Box(Modifier.fillMaxSize()) {
+                            // WrenBoard 1.6 (item 11 mock-ups): the status bar sits on the top bar's #212121.
+                            if (LocalWrenStyle.current) {
+                                Box(
+                                    Modifier.fillMaxWidth()
+                                        .windowInsetsTopHeight(androidx.compose.foundation.layout.WindowInsets.statusBars)
+                                        .background(WrenFlat.Bar)
+                                )
+                            }
                             Box(Modifier.safeDrawingPadding()) {
+                                // WrenBoard 1.3 (teardown item 42 + Tab review): the floating
+                                // try-keyboard button overlays content, so shrink every page's
+                                // viewport by the FAB's height + margin (56dp + 16dp) while it shows.
+                                val fabVisible = inputMethodEnabled.value && inputMethodSelected.value
+                                // WrenBoard 1.6: in the WrenBoard look, Settings
+                                // home keeps no band; its list runs to the bottom edge and scrolls under the
+                                // button, and the page ends with that much content padding instead (Home.kt).
+                                val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+                                val homeUnderFab = LocalWrenStyle.current && currentRoute == "home"
                                 SetupOrMain(
                                     inputMethodEnabled.value,
                                     inputMethodSelected.value,
                                     doublePackage.value
                                 ) {
-                                    SettingsNavigator(navController = navController)
+                                    Box(if (fabVisible && !homeUnderFab) Modifier.padding(bottom = 72.dp) else Modifier) {
+                                        CompositionLocalProvider(LocalSettingsFabInset provides (if (fabVisible) 72.dp else 0.dp)) {
+                                            SettingsNavigator(navController = navController)
+                                        }
+                                    }
                                 }
+                                // WrenBoard 1.3 (teardown item 42): SwiftKey-style floating try-keyboard
+                                // button on every Settings page, once the keyboard is set up.
+                                if (fabVisible) {
+                                    val fabContext = androidx.compose.ui.platform.LocalContext.current
+                                    androidx.compose.material3.FloatingActionButton(
+                                        onClick = {
+                                            val intent = Intent()
+                                            intent.setClass(fabContext, TextEditPopupActivity::class.java)
+                                            intent.setFlags(
+                                                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                            )
+                                            fabContext.startActivity(intent)
+                                        },
+                                        modifier = Modifier
+                                            .align(androidx.compose.ui.Alignment.BottomEnd)
+                                            .padding(16.dp),
+                                        // WrenBoard 1.6 (item 11 mock-ups): a dark #2E2E2E button with a light outline keyboard.
+                                        containerColor = if (LocalWrenStyle.current) androidx.compose.ui.graphics.Color(0xFF2E2E2E)
+                                            else androidx.compose.material3.FloatingActionButtonDefaults.containerColor,
+                                        contentColor = if (LocalWrenStyle.current) WrenFlat.Icon
+                                            else androidx.compose.material3.contentColorFor(androidx.compose.material3.FloatingActionButtonDefaults.containerColor)
+                                    ) {
+                                        androidx.compose.material3.Icon(
+                                            painterResource(if (LocalWrenStyle.current) R.drawable.wren_set_ic_typing else R.drawable.wren_ic_keyboard),
+                                            contentDescription = stringResource(R.string.settings_try_typing_here),
+                                            modifier = if (LocalWrenStyle.current) Modifier.size(26.dp) else Modifier
+                                        )
+                                    }
+                                }
+                            }
                             }
                         }
                     }
@@ -224,7 +291,12 @@ class SettingsActivity : ComponentActivity(), DynamicThemeProviderOwner {
 
         LayoutManager.init(this)
 
-        enableEdgeToEdge()
+        // Settings pages are all dark (WrenSettingsStyle PageTop #1B1B1E): force light status/nav
+        // icons - the DayNight default left dark icons on the dark pages (invisible clock/icons).
+        enableEdgeToEdge(
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -351,27 +423,12 @@ class SettingsActivity : ComponentActivity(), DynamicThemeProviderOwner {
     }
 
     fun updateEdgeToEdge() {
-        themeProvider?.let {
-            val color = it.colorScheme.background.toArgb()
-
-            val luminance = sqrt(
-                0.299 * Color.red(color) / 255.0
-                        + 0.587 * Color.green(color) / 255.0
-                        + 0.114 * Color.blue(color) / 255.0
-            )
-
-            if (luminance > 0.5 && color != android.graphics.Color.TRANSPARENT) {
-                enableEdgeToEdge(
-                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                )
-            } else {
-                enableEdgeToEdge(
-                    SystemBarStyle.dark(Color.TRANSPARENT),
-                    SystemBarStyle.dark(Color.TRANSPARENT)
-                )
-            }
-
-        }
+        // Settings pages are always dark (WrenSettingsStyle PageTop #1B1B1E) regardless of the
+        // keyboard preview theme, so the system bars always want light icons. Deriving the style
+        // from the keyboard theme's background could put dark icons on the dark pages (s01/s03).
+        enableEdgeToEdge(
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
     }
 }

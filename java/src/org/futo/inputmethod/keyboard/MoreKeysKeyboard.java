@@ -35,19 +35,29 @@ import javax.annotation.Nonnull;
 
 public final class MoreKeysKeyboard extends Keyboard {
     private final int mDefaultKeyCoordX;
+    private final Key mDesignatedDefaultKey;
+    public final boolean mApprovedPeriodPopup;
 
     MoreKeysKeyboard(final MoreKeysKeyboardParams params) {
         super(params);
+        mApprovedPeriodPopup = params.mApprovedPeriodPopup;
         mDefaultKeyCoordX = params.getDefaultKeyCoordX() + params.mDefaultKeyWidth / 2;
+        mDesignatedDefaultKey = params.mDesignatedDefaultKey;
     }
 
     public int getDefaultCoordX() {
         return mDefaultKeyCoordX;
     }
 
+    // WrenBoard 1.4: item marked "!default!" in the spec, or null for ordinary popups.
+    public Key getDesignatedDefaultKey() {
+        return mDesignatedDefaultKey;
+    }
+
     @UsedForTesting
     static class MoreKeysKeyboardParams extends KeyboardParams {
         public boolean mIsMoreKeysFixedOrder;
+        public boolean mApprovedPeriodPopup;
         /* package */int mTopRowAdjustment;
         public int mNumRows;
         public int mNumColumns;
@@ -55,6 +65,7 @@ public final class MoreKeysKeyboard extends Keyboard {
         public int mLeftKeys;
         public int mRightKeys; // includes default key.
         public int mDividerWidth;
+        public Key mDesignatedDefaultKey; // WrenBoard 1.4: key built from a "!default!" spec, or null
         public int mColumnWidth;
 
         public MoreKeysKeyboardParams() {
@@ -301,8 +312,18 @@ public final class MoreKeysKeyboard extends Keyboard {
             // This {@link MoreKeysKeyboard} is invoked from the <code>key</code>.
             mParentKey = key;
 
+            final float density = context.getResources().getDisplayMetrics().density;
+            mParams.mApprovedPeriodPopup = key.getCode() == 46 && key.getMoreKeys().size() == 4
+                    && provider.getMoreKeysTextColor() == 0xFFFF8710;
             final int keyWidth, rowHeight;
-            if (isSingleMoreKeyWithPreview) {
+            if (mParams.mApprovedPeriodPopup) {
+                // Phone-reference measurement: four 0.914-pitch cells, exactly two key rows tall.
+                // Border plus content padding is 4 dp per edge; the period cell anchors on its key.
+                keyWidth = Math.round(key.getWidth() * 0.914f);
+                rowHeight = key.getHeight() * 2 - Math.round(8f * density);
+                mParams.mVerticalGap = 0;
+                mParams.mTopPadding = mParams.mBottomPadding = Math.round(4f * density);
+            } else if (isSingleMoreKeyWithPreview) {
                 // Use pre-computed width and height if this more keys keyboard has only one key to
                 // mitigate visual flicker between key preview and more keys keyboard.
                 // Caveats for the visual assets: To achieve this effect, both the key preview
@@ -320,7 +341,8 @@ public final class MoreKeysKeyboard extends Keyboard {
 
                 int dimension = (int)(context.getResources().getDisplayMetrics().density * 44.5f);
                 keyWidth = getMaxKeyWidth(key, Math.min(dimension, key.getTotalWidth()), padding, paintToMeasure);
-                rowHeight = Math.max(key.getHeight(), dimension);
+                // S7: SwiftKey's period panel is two key rows plus the gap (310px at 420dpi)
+                rowHeight = Math.max(key.getHeight(), dimension) * 2;
             }
             final int dividerWidth = 0; // TODO: Remove divider
             final List<MoreKeySpec> moreKeys = key.getMoreKeys();
@@ -356,6 +378,9 @@ public final class MoreKeysKeyboard extends Keyboard {
                 final Key key = moreKeySpec.buildKey(x, y, moreKeyFlags, params);
                 params.markAsEdgeKey(key, row);
                 params.onAddKey(key);
+                if (moreKeySpec.mIsDefault) {
+                    params.mDesignatedDefaultKey = key;
+                }
             }
             return new MoreKeysKeyboard(params);
         }

@@ -34,6 +34,7 @@ import android.util.AttributeSet;
 import android.view.View;
 
 import org.futo.inputmethod.keyboard.internal.KeyDrawParams;
+import org.futo.inputmethod.keyboard.internal.KeyboardIconsSet;
 import org.futo.inputmethod.keyboard.internal.KeyVisualAttributes;
 import org.futo.inputmethod.latin.uix.DynamicThemeProvider;
 import org.futo.inputmethod.latin.R;
@@ -208,7 +209,7 @@ public class KeyboardView extends View {
     public void setKeyboard(@Nonnull final Keyboard keyboard) {
         mKeyboard = keyboard;
         final int keyHeight = keyboard.mMostCommonKeyHeight - keyboard.mVerticalGap;
-        final int keyWidth = keyboard.mMostCommonKeyWidth;
+        final int keyWidth = labelReferenceKeyWidth(keyboard);
 
         mKeyDrawParams.updateParams(keyWidth, Math.min(keyWidth, keyHeight), mKeyVisualAttributes);
         mKeyDrawParams.updateParams(keyWidth, Math.min(keyWidth, keyHeight), keyboard.mKeyVisualAttributes);
@@ -235,8 +236,23 @@ public class KeyboardView extends View {
         return mKeyDrawParams;
     }
 
+    /**
+     * WrenBoard 1.6 (approved mock-up 05): label sizes follow the narrower of key width and height. Symbols
+     * page 2 has 9 keys per row instead of 10, so its wider keys drew every symbol about 20% bigger than
+     * the mock-up. Page 2 sizes its labels from 80% of its key width, which lands on the mock-up.
+     */
+    private static int labelReferenceKeyWidth(@Nonnull final Keyboard keyboard) {
+        final int keyWidth = keyboard.mMostCommonKeyWidth;
+        if (keyboard.mId != null && keyboard.mId.mElementId == KeyboardId.ELEMENT_SYMBOLS_SHIFTED) {
+            // 9 wide keys per row: scale to the approved mock-up's measured page-2 glyphs ([ ] 52 px at
+            // 1080x2316; full key width drew them 64 px, the 10-key width 58 px)
+            return keyWidth * 8 / 10;
+        }
+        return keyWidth;
+    }
+
     protected void updateKeyDrawParams(final int keyHeight) {
-        final int keyWidth = mKeyboard.mMostCommonKeyWidth;
+        final int keyWidth = labelReferenceKeyWidth(mKeyboard);
         mKeyDrawParams.updateParams(keyWidth, Math.min(keyWidth, keyHeight), mKeyVisualAttributes);
     }
 
@@ -439,6 +455,40 @@ public class KeyboardView extends View {
         canvas.translate(-bgX, -bgY);
     }
 
+    private final Rect mTextBounds = new Rect();
+
+    // WrenBoard 1.6 (item 10): true on SwiftKey's compact number/phone pad (number_basic / phone layouts).
+    private boolean isSwiftKeyPadKeyboard() {
+        final Keyboard keyboard = mKeyboard;
+        if (keyboard == null || keyboard.mId == null || keyboard.mId.mElement == null) return false;
+        return org.futo.inputmethod.v2keyboard.KeyboardKt.isSwiftKeyPad(keyboard.mId.mElement.getKind());
+    }
+    private Drawable mWrenClipboardHint;
+    private Drawable getWrenClipboardHint() {
+        if (mWrenClipboardHint == null) {
+            final Drawable d = androidx.core.content.ContextCompat.getDrawable(getContext(), org.futo.inputmethod.latin.R.drawable.wren_clipboard_hint);
+            if (d != null) mWrenClipboardHint = d.mutate();
+        }
+        return mWrenClipboardHint;
+    }
+
+    private Drawable mWrenMicHint;
+    private Drawable getWrenMicHint() {
+        if (mWrenMicHint == null) {
+            final Drawable d = androidx.core.content.ContextCompat.getDrawable(getContext(), org.futo.inputmethod.latin.R.drawable.wren_mic_hint);
+            if (d != null) mWrenMicHint = d.mutate();
+        }
+        return mWrenMicHint;
+    }
+
+    // WrenBoard 1.4 SwiftKey parity (items 9/11): icon names drawn at their full 32dp box
+    // (Tab's 1.4 artwork), bypassing the textSize*1.75 icon cap.
+    private static final java.util.Set<String> FULL_SIZE_ICON_IDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            KeyboardIconsSet.NAME_SHIFT_KEY, KeyboardIconsSet.NAME_SHIFT_KEY_SHIFTED,
+            KeyboardIconsSet.NAME_SHIFT_KEY_LOCKED, KeyboardIconsSet.NAME_DELETE_KEY,
+            KeyboardIconsSet.NAME_ENTER_KEY,
+            "action_up", "action_down", "action_left", "action_right"));
+
     // Draw key top visuals.
     protected void onDrawKeyTopVisuals(@Nonnull final Key key, @Nonnull final Canvas canvas,
             @Nonnull final Paint paint, @Nonnull final KeyDrawParams params, @Nonnull final KeyDrawingConfiguration kdc,
@@ -462,18 +512,91 @@ public class KeyboardView extends View {
             keyHintPaddingY = bgPadding.top;
         }
 
+        // WrenBoard SwiftKey parity (pixel spec v1.1 items 3-9): label positions are measured from the visible
+        // key top (one 0.4 dp hairline inside the drawn rect) as fractions of the row pitch (key + gap).
+        final boolean skGeom = kdc.getSwiftKeyGeometry();
+        final float skDensity = getResources().getDisplayMetrics().density;
+        final float skTop = Math.max(1.0f, Math.round(0.4f * skDensity));
+        final float skPitch = key.getHeight() + key.getVerticalGap();
+        final float skBodyH = keyHeight - 2.0f * skTop;
+        final boolean skBaselineLabel = skGeom && label != null && (
+                (label.length() == 1 && Character.isLetter(label.charAt(0)))
+                || (key.getCode() == Constants.CODE_SWITCH_ALPHA_SYMBOL && "123".equals(label))
+                || ",".equals(label) || ".".equals(label));
+
         if (label != null && icon == null) {
             paint.setTypeface(kdc.getTextTypeface());
             paint.setTextSize(kdc.getTextSize());
+            // WrenBoard 1.5 (Tab's exact 20:45 spec, candidate, targeted): only the symbols
+            // page-2 shift key labelled "123" (CODE_SHIFT; the letters-page "123" key is
+            // CODE_SWITCH_ALPHA_SYMBOL, the page-1 shift is "{&=", and "abc" is the alphabet
+            // key - all explicitly left alone). Measured at 420dpi with one method across the
+            // same run's shots: this key rendered 44x22 vs the letters "123" at 63x30; Tab's
+            // target 62x29 is the letters label. Scale up by 30/22 to match it.
+            if (key.getCode() == Constants.CODE_SHIFT && "123".equals(label)) {
+                paint.setTextSize(kdc.getTextSize() * (30.0f / 22.0f));
+            }
+            // WrenBoard 1.5 (item 10, candidate): the global 0.84 multiplier gives +14%;
+            // Tab's LIST has digits +20% (centred in the number row) - top digits up.
+            final boolean isSingleDigit = label.length() == 1 && Character.isDigit(label.charAt(0));
+            if (isSingleDigit) {
+                paint.setTextSize(paint.getTextSize() * (1.20f / 1.14f));
+            }
             final float labelCharHeight = TypefaceUtils.getReferenceCharHeight(paint);
             final float labelCharWidth = TypefaceUtils.getReferenceCharWidth(paint);
 
             // Vertical label text alignment.
             labelBaseline = centerY + labelCharHeight / 2.0f;
+            // WrenBoard 1.5 (item 10, candidate): SwiftKey's LETTERS sit lower in the key
+            // (x-height top ~53% of key height vs our ~47%) - bias alphabet letter keys down
+            // ~6% of key height. Digits/symbols stay centred (LIST item 10).
+            if (label.length() == 1 && Character.isLetter(label.charAt(0))) {
+                labelBaseline += keyHeight * 0.06f;
+            }
 
 
             if(kdc.getCenteredHint() && kdc.getHintLabel() != null && !key.getHasHintLabel() && !key.getHasShiftedLetterHint()) {
                 labelBaseline += kdc.getTextSize() * 0.1f;
+            }
+
+            // WrenBoard 1.4 (123-key hint/label spacing): when a key shows a hint icon
+            // above a text label, place the label below the hint with the hint padding
+            // as the gap, at every density and keyboard height, instead of shrinking
+            // the hint (SwiftKey keeps the secondary glyph at its normal size and the
+            // label clearly below it).
+            if (hintIcon != null) {
+                final float minLabelTop = keyHintPaddingY + kdc.getHintSize() + keyHintPaddingY;
+                labelBaseline = minLabelTop + labelCharHeight;
+                if (labelBaseline > keyHeight - 1.0f) {
+                    labelBaseline = Math.max(centerY + labelCharHeight / 2.0f, keyHeight - 1.0f);
+                }
+            }
+
+            if (skBaselineLabel) {
+                // Letters, the letters-page "123", comma and period: baseline 39.8 dp below the key top on a
+                // 52.6 dp row = 0.7568 x row pitch (items 3, 8, 9), whatever hint sits above.
+                labelBaseline = skTop + 0.7568f * skPitch;
+            } else if (skGeom && isSingleDigit) {
+                // Number-row digits: glyph centre 0.0079 x row pitch below the key-body centre (item 7).
+                paint.getTextBounds(label, 0, label.length(), mTextBounds);
+                final float targetCentre = skTop + skBodyH / 2.0f + 0.0079f * skPitch;
+                labelBaseline = targetCentre - (mTextBounds.top + mTextBounds.bottom) / 2.0f;
+            }
+
+            if (skGeom && isSwiftKeyPadKeyboard()) {
+                // WrenBoard 1.6 (item 10, pixel spec v1.1 item 65): SwiftKey's number/phone pad labels are
+                // Roboto Regular 18 dp on a 50.5 dp row pitch, every label on the digits' baseline with the
+                // digit glyph centred in the key body.
+                paint.setTextSize(18.0f / 50.5f * skPitch);
+                paint.getTextBounds("0", 0, 1, mTextBounds);
+                labelBaseline = skTop + skBodyH / 2.0f - (mTextBounds.top + mTextBounds.bottom) / 2.0f;
+            }
+
+            // Popup glyphs are centred by their visible ink. They must not inherit the
+            // letters-page punctuation baseline, which moved all four period choices up.
+            if (skGeom && key.getVisualStyle() == org.futo.inputmethod.v2keyboard.KeyVisualStyle.MoreKey) {
+                paint.getTextBounds("!", 0, 1, mTextBounds);
+                labelBaseline = keyHeight * 0.50f - (mTextBounds.top + mTextBounds.bottom) / 2.0f;
             }
 
             // Horizontal label text alignment
@@ -569,6 +692,13 @@ public class KeyboardView extends View {
                 if (kdc.getCenteredHint()) {
                     hintX = centerX;
                     hintBaseline += paint.ascent() / 3.0f;
+                    if (skGeom) {
+                        // Hint glyph top 8.4 dp below the key top = 0.1588 x row pitch (item 6). One shared
+                        // baseline from the '%' reference glyph, as SwiftKey's hints share a baseline.
+                        paint.getTextBounds("%", 0, 1, mTextBounds);
+                        hintBaseline = skTop + 0.1588f * skPitch - mTextBounds.top
+                                - params.mHintLabelVerticalAdjustment * labelCharHeight;
+                    }
                 }
                 paint.setTextAlign(Align.CENTER);
             }
@@ -576,7 +706,19 @@ public class KeyboardView extends View {
             canvas.drawText(
                     hintLabel, 0, hintLabel.length(), hintX, hintBaseline + adjustmentY, paint);
         } else if(hintIcon != null) {
-            final float size = kdc.getHintSize();
+            float size = kdc.getHintSize();
+
+            // WrenBoard 1.4: labels on hint-icon keys are moved below the hint (see the
+            // label block above), so the hint keeps its normal size. Shrink only as a
+            // last resort when a key is too short for both (extreme keyboard heights).
+            if (label != null && icon == null) {
+                paint.setTextSize(kdc.getTextSize());
+                final float labelTop = labelBaseline - TypefaceUtils.getReferenceCharHeight(paint);
+                final float maxHintBottom = labelTop - keyHintPaddingY;
+                if (keyHintPaddingY + size > maxHintBottom) {
+                    size = Math.max(maxHintBottom - keyHintPaddingY, size * 0.5f);
+                }
+            }
 
             int iconWidth = (int)size;
             int iconHeight = (int)size;
@@ -589,28 +731,83 @@ public class KeyboardView extends View {
                 hintX = (int)centerX - iconWidth / 2;
             }
 
-            hintIcon.setTint(kdc.getHintColor());
-            drawIcon(canvas, hintIcon, hintX, hintY, iconWidth, iconHeight);
+            Drawable hintDrawable = hintIcon;
+            if (skGeom) {
+                if ("action_clipboard_history".equals(key.getEffectiveHintIcon()) && getWrenClipboardHint() != null) {
+                    // Clipboard glyph on the letters-page 123 key, drawn at its own size (7.8 x 10.8 dp: body
+                    // 7.8 x 9.6 dp, 1.2 dp stroke, clip tab 3.9 x 2.1 dp, two 3.6 x 1.1 dp lines), tab top
+                    // 8.0 dp below the key top on a 52.6 dp row (pixel spec v1.1 item 68).
+                    hintDrawable = getWrenClipboardHint();
+                    final float rowScale = skPitch / (52.6f * skDensity);
+                    iconWidth = Math.round(hintDrawable.getIntrinsicWidth() * rowScale * 0.72f);
+                    iconHeight = Math.round(hintDrawable.getIntrinsicHeight() * rowScale * 0.72f);
+                    hintX = (int)(centerX - iconWidth / 2.0f);
+                    hintY = Math.round(skTop + (8.0f / 52.6f) * skPitch);
+                } else if ("action_voice_input".equals(key.getEffectiveHintIcon()) && getWrenMicHint() != null) {
+                    // WrenBoard 1.6 (item 51, approved mock-up 01): mic on the comma key drawn at its own size,
+                    // 7.1 x 14.2 dp on a 52.6 dp row, top 6.0 dp below the key top.
+                    hintDrawable = getWrenMicHint();
+                    final float rowScale = skPitch / (52.6f * skDensity);
+                    iconWidth = Math.round(hintDrawable.getIntrinsicWidth() * rowScale);
+                    iconHeight = Math.round(hintDrawable.getIntrinsicHeight() * rowScale);
+                    hintX = (int)(centerX - iconWidth / 2.0f);
+                    hintY = Math.round(skTop + (6.0f / 52.6f) * skPitch);
+                } else {
+                    // Mic and other hint glyphs: top aligned with the hint symbols (item 6).
+                    hintY = Math.round(skTop + 0.1588f * skPitch);
+                }
+            }
+
+            hintDrawable.setTint(kdc.getHintColor());
+            drawIcon(canvas, hintDrawable, hintX, hintY, iconWidth, iconHeight);
         }
 
         // Draw key icon.
         if (icon != null) {
             final float size = kdc.getTextSize() * 1.75f;
+            final float iconDm = getResources().getDisplayMetrics().density;
 
             int iconWidth;
+            Integer iconHeightOverride = null;
             if (key.getCode() == Constants.CODE_SPACE && icon instanceof NinePatchDrawable) {
                 iconWidth = (int)(keyWidth * mSpacebarIconWidthRatio);
+            } else if (KeyboardIconsSet.NAME_SPACE_KEY_FOR_NUMBER_LAYOUT.equals(key.getIconId())) {
+
+                // space glyph is a bracket 32.0 dp wide x 9.2 dp tall (3 dp stroke lives in the vector).
+                iconWidth = Math.round(32.0f * iconDm);
+                iconHeightOverride = Math.round(9.2f * iconDm);
+            } else if (KeyboardIconsSet.NAME_EMOJI_NORMAL_KEY.equals(key.getIconId())
+                    || KeyboardIconsSet.NAME_EMOJI_ACTION_KEY.equals(key.getIconId())
+                    || "action_emoji".equals(key.getIconId())
+                    || "action_0".equals(key.getIconId())) {
+                // Candidate: 50px icon bounds at the 420dpi reference surface. Actual vector
+                // ink can be smaller than its viewport; measure the render before acceptance.
+                // smile.xml uses 22/24 of its viewport for visible stroke. A 55px
+                // drawing box at420 is the candidate for50px ink, verified by render.
+                iconWidth = Math.round(20.95f * iconDm);
+                // Keep this explicit measured size out of the generic text-size cap below.
+                iconHeightOverride = iconWidth;
+            } else if (KeyboardIconsSet.NAME_TAB_KEY.equals(key.getIconId())) {
+                // WrenBoard 1.5 (Tab's exact 20:45 spec, candidate): tab key icon is a bold
+                // arrow-into-bar 20dp wide x 11dp tall (2.5dp stroke lives in the vector),
+                // tinted to the key label colour below. Function unchanged (types a tab).
+                iconWidth = (int)(20.0f * iconDm);
+                iconHeightOverride = (int)(11.0f * iconDm);
+            } else if (FULL_SIZE_ICON_IDS.contains(key.getIconId())) {
+                // WrenBoard 1.4 SwiftKey parity (items 9/11): the 32dp key artwork (shift states, delete,
+                // enter, arrow row) renders at its full designed box; every other icon keeps the cap below.
+                iconWidth = Math.min(Math.min(icon.getIntrinsicWidth(), keyWidth), keyHeight);
             } else {
                 iconWidth = Math.min(icon.getIntrinsicWidth(), keyWidth);
             }
             int iconHeight = icon.getIntrinsicHeight();
 
-            if(iconWidth > size) {
+            if(iconHeightOverride == null && !FULL_SIZE_ICON_IDS.contains(key.getIconId()) && iconWidth > size) {
                 //iconHeight = (int)((float)iconHeight / (float)iconWidth * (float)size);
                 iconWidth = (int)size;
             }
 
-            iconHeight = iconWidth;
+            iconHeight = (iconHeightOverride != null) ? iconHeightOverride : iconWidth;
 
             final int iconY;
             if (key.isAlignIconToBottom()) {
