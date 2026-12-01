@@ -39,10 +39,10 @@ jobs:
       EFFECTIVE_VARIANT: ${{ inputs.variant || 'release' }}
       EFFECTIVE_MODE: ${{ inputs.mode || 'final' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Init build submodules (same set as build.yml)
         run: git submodule update --init java/assets/themes java/res-large libs translations voiceinput-shared/src/main/ml
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -50,7 +50,7 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Provenance binding (full commit, dirty=false enforced, variant, tool versions)
         run: |
           set -euo pipefail
