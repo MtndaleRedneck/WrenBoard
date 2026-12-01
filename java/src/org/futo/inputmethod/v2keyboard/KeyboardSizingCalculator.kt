@@ -22,6 +22,8 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.encoding.decodeStructure
 import kotlinx.serialization.encoding.encodeStructure
 import kotlinx.serialization.json.Json
+import org.futo.inputmethod.latin.uix.theme.getThemeOption
+import org.futo.inputmethod.latin.uix.theme.orDefault
 import org.futo.inputmethod.latin.FoldStateProvider
 import org.futo.inputmethod.latin.LatinIME
 import org.futo.inputmethod.latin.settings.SettingsValues
@@ -33,6 +35,15 @@ import org.futo.inputmethod.latin.uix.getSettingBlocking
 import org.futo.inputmethod.latin.uix.setSettingBlocking
 import org.futo.inputmethod.latin.utils.ResourceUtils
 import kotlin.math.roundToInt
+
+/** SwiftKey parity (spec v1.1): letter-row pitch = 52.6 dp key + 2.5 dp gap. */
+const val LetterRowPitchDp: Float = 55.1f
+/** SwiftKey parity (spec v1.1 item 18): 4.6 dp from the arrow-row outline to the nav bar = this padding plus
+ *  half of the 2.5 dp row gap that the last row's pitch already carries. */
+const val WrenBottomPaddingDp: Float = 3.35f
+/** WrenBoard 1.6 (item 10, pixel spec v1.1 item 65): SwiftKey's number/phone pad is 204.8 dp (576 px at
+ *  1080x2316 @450 dpi) from its top to the nav bar, bottom padding included: four 50.5 dp row pitches. */
+const val SwiftKeyPadHeightDp: Float = 204.8f
 
 val OldKeyboardHeightMultiplierSetting = SettingsKey(floatPreferencesKey("keyboardHeightMultiplier"), 1.0f)
 val OldKeyboardBottomOffsetSetting = SettingsKey(floatPreferencesKey("keyboardOffset"), 0.0f)
@@ -230,7 +241,11 @@ fun getDefaultSettingForKind(kind: KeyboardSizeSettingKind, context: Context): S
         KeyboardSizeSettingKind.Portrait -> SavedKeyboardSizingSettings(
             currentMode = KeyboardMode.Regular,
             heightMultiplier = 1.0f * oldHeightMultiplier * portraitDeviceSizeHeightMultiplier,
-            paddingDp = DpRect(2.dp + extraSidePadding, 4.dp, 2.dp + extraSidePadding, 10.dp + oldBottomOffset),
+            // WrenBoard 1.4 SwiftKey parity (item 2): no base side padding - the leftover-to-gap split puts
+            // outer keys exactly 3px from the screen edge at 1080px, matching SwiftKey's margins and 108px pitch.
+            // SwiftKey parity (spec v1.1 items 17-18): no top padding (the number row's half-gap gives SwiftKey's
+            // strip-to-number-row spacing), 4.6 dp from the arrow-row outline to the nav bar.
+            paddingDp = DpRect(extraSidePadding, 0.dp, extraSidePadding, WrenBottomPaddingDp.dp + oldBottomOffset),
             splitPaddingDp = DpRect(2.dp, 4.dp, 2.dp, 10.dp + oldBottomOffset),
             splitWidthFraction = portraitSplitWidthFraction,
             oneHandedDirection = OneHandedDirection.Right,
@@ -414,9 +429,14 @@ class KeyboardSizingCalculator(val context: Context, val uixManager: UixManager)
         return width
     }
 
+    // WrenBoard 1.6 (item 10): whether the last computed size was for SwiftKey's number/phone pad.
+    private var sizedForPadField: Boolean? = null
+    private fun isPadField(): Boolean = isSwiftKeyPadField((context as? LatinIME)?.currentInputEditorInfo)
+
     fun didMaybeChange(oldSize: ComputedKeyboardSize?): Boolean {
         if(oldSize == null) return true
         if(oldSize is FloatingKeyboardSize) return false
+        if(sizedForPadField != isPadField()) return true
 
         return getDefaultKeyboardWidth() != oldSize.width
     }
@@ -462,8 +482,21 @@ class KeyboardSizingCalculator(val context: Context, val uixManager: UixManager)
             KeyboardMode.Floating -> dp(Rect(8,8,8,8))
         }
 
-        val singularRowHeight = ((ResourceUtils.getDefaultKeyboardHeight(context.resources) + heightAddition - padding.bottom) / 4.0) *
-                savedSettings.heightMultiplier.guardNaN(1.0f)
+        // WrenBoard SwiftKey parity (approved item 2, pixel spec v1.1 items 12-15): in portrait the rows are
+        // fixed in dp like SwiftKey on a Galaxy S22 Ultra, not a share of the screen height. The letter-row pitch
+        // is a 52.6 dp key plus the 2.5 dp outline-to-outline gap; number row and arrow row are fractions of it
+        // (NumberRowHeight, ArrowRowHeight). The user's height setting still scales everything.
+        val isPortraitPhone = sizeStateProvider.currentSizeState == KeyboardSizeSettingKind.Portrait
+        if(org.futo.inputmethod.latin.BuildConfig.DEBUG && isPortraitPhone) {
+            android.util.Log.i("WBDBG", "ROW_SIZING density=${displayMetrics.density} dpi=${displayMetrics.densityDpi} baseDp=$LetterRowPitchDp additionPx=$heightAddition multiplier=${savedSettings.heightMultiplier}")
+        }
+        val singularRowHeight = if(isPortraitPhone) {
+            (displayMetrics.density * LetterRowPitchDp + heightAddition / 4.0) *
+                    savedSettings.heightMultiplier.guardNaN(1.0f)
+        } else {
+            ((ResourceUtils.getDefaultKeyboardHeight(context.resources) + heightAddition - padding.bottom) / 4.0) *
+                    savedSettings.heightMultiplier.guardNaN(1.0f)
+        }
 
         val numRows = 4.0 +
                 ((effectiveRowCount - 5) / 2.0).coerceAtLeast(0.0) +
@@ -477,17 +510,27 @@ class KeyboardSizingCalculator(val context: Context, val uixManager: UixManager)
                     settings.mIsNumberRowEnabled && !settings.mIsNumberRowEnabledByUser ->
                         effectiveRows.first { it.isNumberRow }.rowHeight.guardNaN(0.5).coerceAtLeast(0.0)
 
-                    // If it's enabled by user, add only 0.5 to make the keyboard slightly less tall
-                    settings.mIsNumberRowEnabled -> 0.5
+                    // WrenBoard 1.4 SwiftKey parity (item 2): budget the number row's real height so letter
+                    // rows keep their full height instead of compressing to fit.
+                    settings.mIsNumberRowEnabled -> NumberRowHeight
 
                     else -> 0.0
                 } +
                 when { // Arrow row height
-                    settings.mIsArrowRowEnabled -> 0.8
+                    settings.mIsArrowRowEnabled -> ArrowRowHeight
                     else -> 0.0
                 }
 
-        val recommendedHeight = numRows * singularRowHeight + padding.bottom
+        // SwiftKey parity: in portrait the top padding is budgeted too, so it never squeezes the dp rows
+        // (a 4 dp top padding shrank every row by ~2 px in run 41939692871).
+        val recommendedHeight = numRows * singularRowHeight + padding.bottom + (if(isPortraitPhone) padding.top else 0)
+
+        // WrenBoard 1.6 (item 10): number/phone fields get SwiftKey's pad height in portrait (576 px at
+        // 1080x2316) instead of the letters height; the user's height setting still scales it.
+        val padField = isPadField()
+        sizedForPadField = padField
+        val padHeight = ((displayMetrics.density * (SwiftKeyPadHeightDp - WrenBottomPaddingDp) + heightAddition) *
+                savedSettings.heightMultiplier.guardNaN(1.0f) + padding.bottom + padding.top).toDouble()
 
         val foldState = foldStateProvider.foldState.feature
 
@@ -566,7 +609,7 @@ class KeyboardSizingCalculator(val context: Context, val uixManager: UixManager)
             else ->
                 RegularKeyboardSize(
                     width = width.coerceInLoosely(dp(48), displayWidth),
-                    height = recommendedHeight.roundToInt(),
+                    height = (if(padField && isPortraitPhone) padHeight else recommendedHeight).roundToInt(),
                     singleRowHeight = singularRowHeight.roundToInt(),
                     padding = padding,
                 )
@@ -581,18 +624,33 @@ class KeyboardSizingCalculator(val context: Context, val uixManager: UixManager)
 
         val minDp = Math.min(widthDp, heightDp)
 
-        return (minDp / 100.0f).coerceIn(3.0f, 6.0f)
+        // WrenBoard 1.3 (teardown item 2): 3-6dp gaps looked about 3x too wide vs SwiftKey (3.6dp on a
+        // 360dp-wide phone); aim for ~2.4dp there, never below 2dp or above 3dp.
+        // SwiftKey list item 4: gap reads 2.0f on a 360dp-wide phone, not 2.4f.
+        // WrenBoard 1.5 (item 10/15, candidate pending owner pixel sign-off): Tab measured the VISIBLE
+        // outline-to-outline gap at 8px@420 vs SwiftKey's 6px. The visible gap is the layout gap plus the
+        // key chrome (halo inset + border on each side), so the layout gap drops to ~1.5dp at 411dp width.
+        return (minDp / 274.0f).coerceIn(1.25f, 2.25f)
     }
 
     fun calculateSuggestionBarHeightDp(): Float {
-        return 40.0f
+        // Final teardown section 7, explicit owner height correction Nov 10.
+        return if(isPumpkinStrip()) 37.7f else 46.0f
     }
+
+    private fun isPumpkinStrip(): Boolean =
+        getThemeOption(context, context.getSettingBlocking(org.futo.inputmethod.latin.uix.THEME_KEY)).orDefault(context).key == "WrenBoard"
 
     fun calculateTotalActionBarHeightPx(): Int =
         when {
+            // WrenBoard 1.6 (item 10): no strip or toolbar above SwiftKey's number/phone pad.
+            isPadField() -> 0
             uixManager.actionsExpanded
                     && (uixManager.currWindowActionWindow.value == null)
-                    && (context.getSetting(OldStyleActionsBar) == false) -> dp(2 * calculateSuggestionBarHeightDp())
+                    && (context.getSetting(OldStyleActionsBar) == false) ->
+                // SwiftKey parity (item 44): the toolbar row is 44.1 dp (ToolbarRowHeight) instead of a second
+                // 41 dp strip; keep the strip's 5 dp of slack on top of it.
+                dp(calculateSuggestionBarHeightDp() + 44.1f + if(isPumpkinStrip()) 0f else (calculateSuggestionBarHeightDp() - 41.0f))
             else -> dp(calculateSuggestionBarHeightDp())
         }
 }

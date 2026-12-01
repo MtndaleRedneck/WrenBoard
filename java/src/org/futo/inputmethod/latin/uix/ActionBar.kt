@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +71,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -86,6 +90,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -116,7 +122,10 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import org.futo.inputmethod.engine.ExpandableSuggestionBarConfiguration
 import org.futo.inputmethod.latin.DisplayTop4Setting
 import org.futo.inputmethod.latin.R
+import kotlinx.coroutines.delay
+import org.futo.inputmethod.latin.Dictionary
 import org.futo.inputmethod.latin.SuggestedWords
+import org.futo.inputmethod.latin.uix.actions.WrenSaveWordNotice
 import org.futo.inputmethod.latin.SuggestedWords.SuggestedWordInfo
 import org.futo.inputmethod.latin.SuggestedWords.SuggestedWordInfo.KIND_EMOJI_SUGGESTION
 import org.futo.inputmethod.latin.SuggestedWords.SuggestedWordInfo.KIND_TYPED
@@ -126,6 +135,7 @@ import org.futo.inputmethod.latin.suggestions.SuggestionStripViewListener
 import org.futo.inputmethod.latin.uix.actions.ActionCategory
 import org.futo.inputmethod.latin.uix.actions.ActionsSettings
 import org.futo.inputmethod.latin.uix.actions.EmojiAction
+import org.futo.inputmethod.latin.uix.actions.clipboard.ClipboardHistoryAction
 import org.futo.inputmethod.latin.uix.actions.FavoriteActions
 import org.futo.inputmethod.latin.uix.actions.VoiceInputAction
 import org.futo.inputmethod.latin.uix.actions.ensureWellFormed
@@ -177,7 +187,15 @@ import kotlin.math.roundToInt
  * TODO: Will need to make RTL languages work
  */
 
-val ActionBarHeight = 40.dp
+val ActionBarHeight = 41.dp
+@Composable
+// WrenBoard 1.9 (item 1): SwiftKey suggestion strip measured 124 px at 1080 px/2.8125 dpi = 44.09 dp.
+fun suggestionBarHeight(): Dp = if(LocalKeyboardScheme.current.primary == Color(0xFFFF8710)) 44.09.dp else ActionBarHeight
+/** SwiftKey parity (1.9 item 1): the toolbar row above the strip is 127 px at 1080 px/2.8125 dpi = 45.16 dp. */
+val ToolbarRowHeight = 45.16.dp
+
+/** WrenBoard 1.10: the toolbar is no longer fixed at six; as many chosen actions as fit (min 44 dp each), rest under "...". */
+fun wrenToolbarSlots(screenWidthDp: Int): Int = ((screenWidthDp - 40) / 44 - 1).coerceIn(3, 9)
 
 val ActionBarScrollIndexSetting = SettingsKey(
     intPreferencesKey("action_bar_scroll_index"),
@@ -191,7 +209,10 @@ val ActionBarScrollOffsetSetting = SettingsKey(
 
 val ActionBarExpanded = SettingsKey(
     booleanPreferencesKey("actionExpanded"),
-    true // WrenBoard: approved layout shows the toolbar row above the suggestion strip by default
+    // SwiftKey parity (approved item 3, Nov 4; difference list item 1): the icon row shows above the predictions
+    // by default, as in SwiftKey; the chevron still hides it and the choice is remembered. (WrenBoard 1.2-1.5
+
+    true
 )
 
 val OldStyleActionsBar = SettingsKey(
@@ -276,12 +297,32 @@ fun AutoFitText(
             density = this
         )
 
-        val scale = (size.width / measurement.size.width).coerceAtMost(1.0f)
+        // WrenBoard 1.5: shrink uniformly (no horizontal squash) down to a floor, then
+        // ellipsize instead of squeezing the glyphs edge to edge.
+        val minScale = 0.55f
+        val scale = (size.width / measurement.size.width).coerceAtMost(1.0f).coerceAtLeast(minScale)
+        val finalMeasurement = if (scale == minScale && measurement.size.width * minScale > size.width) {
+            measurer.measure(
+                text = AnnotatedString(text),
+                style = style,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                maxLines = 1,
+                constraints = Constraints(
+                    maxWidth = ceil(size.width / minScale).roundToInt().coerceAtLeast(1),
+                    maxHeight = ceil(size.height).roundToInt()
+                ),
+                layoutDirection = layoutDirection,
+                density = this
+            )
+        } else {
+            measurement
+        }
 
-        translate(left = (scale * (size.width - measurement.size.width)) / 2.0f, top = size.height / 2 - measurement.size.height / 2) {
-            scale(scaleX = scale, scaleY = 1.0f) {
+        translate(left = (scale * (size.width - finalMeasurement.size.width)) / 2.0f, top = (size.height - scale * finalMeasurement.size.height) / 2.0f) {
+            scale(scaleX = scale, scaleY = scale) {
                 drawText(
-                    measurement
+                    finalMeasurement
                 )
             }
         }
@@ -301,21 +342,49 @@ fun TextStyle.withCustomFont(orDefault: FontFamily? = null): TextStyle {
     }
 }
 
+/** WrenBoard 1.10: one text scale for all three suggestion chips (SwiftKey shows them at one size; only the middle is bold). */
+val LocalChipTextScale = androidx.compose.runtime.compositionLocalOf<Float?> { null }
+
+/** Common scale (0.55..1) so the longest of [words] fits its chip; every chip then uses it. */
+@Composable
+private fun rememberChipTextScale(words: List<String?>, weights: List<Float>): Float {
+    val measurer = rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val screenDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    return remember(words, weights, screenDp, density) {
+        val rowDp = (screenDp - 40).coerceAtLeast(120)
+        val sum = weights.sum()
+        var scale = 1f
+        words.forEachIndexed { i, w ->
+            if (w.isNullOrEmpty()) return@forEachIndexed
+            val style = suggestionStyleAlternative.copy(fontWeight = if (i == 1) FontWeight.Bold else FontWeight.Normal, letterSpacing = 0.sp)
+            val textPx = measurer.measure(AnnotatedString(w), style = style, softWrap = false, maxLines = 1, density = density).size.width
+            val chipPx = with(density) { (rowDp * weights[i] / sum - 26f).dp.toPx() }
+            if (textPx > 0) scale = minOf(scale, chipPx / textPx)
+        }
+        scale.coerceIn(0.45f, 1f)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RowScope.SuggestionItem(words: SuggestedWords, idx: Int, isPrimary: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, forcePrimary: Boolean, isEmoji: Boolean) {
+fun RowScope.SuggestionItem(words: SuggestedWords, idx: Int, isPrimary: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, forcePrimary: Boolean, isEmoji: Boolean, slotWeight: Float = 1.0f) {
+    val suggestionInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val suggestionPressed by suggestionInteraction.collectIsPressedAsState()
     val wordInfo = words.getInfoOrNull(idx)
     val isVerbatim = wordInfo?.kind == KIND_TYPED
     val word = wordInfo?.mWord
 
     val isAutocorrect = forcePrimary || (isPrimary && words.mWillAutoCorrect)
 
-    val color = when(isAutocorrect) {
+    val color = if (isKeyStyledTheme()) LocalKeyboardScheme.current.primary else when(isAutocorrect) {
         true -> LocalKeyboardScheme.current.onSurface
         else -> LocalKeyboardScheme.current.onSurfaceVariant
     }
 
+    val showSourceIndicators = LocalKeyboardScheme.current.extended.advancedThemeOptions.showSuggestionSourceIndicators
     val iconToUse = when {
+        !showSourceIndicators -> null
         wordInfo?.mOriginatesFromTransformerLM == true -> painterResource(id = R.drawable.transformer_suggestion)
         wordInfo?.mOriginatesFromSwipeModel    == true -> painterResource(id = R.drawable.swipemodel_indicator)
         else -> null
@@ -352,24 +421,21 @@ fun RowScope.SuggestionItem(words: SuggestedWords, idx: Int, isPrimary: Boolean,
     val textStyle = when(isAutocorrect) {
         true -> suggestionStylePrimary
         false -> suggestionStyleAlternative
-    }.copy(color = color).withCustomFont(potentiallyCompatEmojiFont)
+    }.copy(color = color, letterSpacing = if(isKeyStyledTheme()) 0.sp else 0.5.sp, fontWeight = if(isKeyStyledTheme() && isAutocorrect) FontWeight.Bold else if(isKeyStyledTheme()) FontWeight.Normal else if(isAutocorrect) FontWeight.Medium else FontWeight.Normal).withCustomFont(potentiallyCompatEmojiFont)
 
     Box(
         modifier = textButtonModifier
-            .weight(1.0f)
+            .weight(slotWeight)
             .fillMaxHeight()
-            .then(if(isKeyStyledTheme()) {
-                Modifier
-                    .padding(vertical = 4.dp)
-                    .clip(WrenSuggestionShape)
-                    .background(
-                        Brush.verticalGradient(listOf(Color(0xFF3E3E3E), Color(0xFF060606))),
-                        WrenSuggestionShape
-                    )
-                    .border(1.dp, Color(0xFF0E0E0E), WrenSuggestionShape)
+            .then(if(isKeyStyledTheme() && word != null) {
+                // WrenBoard 1.5: draw the chip background only for a slot that has a word;
+                // empty slots stay plain (no "empty suggestion boxes").
+                suggestionKeyBackground(suggestionPressed)
             } else Modifier)
             .combinedClickable(
                 enabled = word != null,
+                interactionSource = suggestionInteraction,
+                indication = null, // Suggestion presses must not flash the accent colour.
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -379,9 +445,15 @@ fun RowScope.SuggestionItem(words: SuggestedWords, idx: Int, isPrimary: Boolean,
             if (word != null) {
                 val modifier = Modifier
                     .align(Center)
-                    .padding(2.dp)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
                     .testTag("SuggestionItemText")
-                if(isVerbatim) {
+                val chipScale = LocalChipTextScale.current
+                if(isKeyStyledTheme() && chipScale != null) {
+                    // WrenBoard 1.10: same size in all three chips, same baseline; ellipsis only past the floor.
+                    Text(word, style = textStyle.copy(fontSize = textStyle.fontSize * chipScale, lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified),
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Center).padding(horizontal = 7.dp).testTag("SuggestionItemText"))
+                } else if(isVerbatim && !isKeyStyledTheme()) {
                     AutoFitText('"' + word + '"', style = textStyle.copy(fontStyle = FontStyle.Italic), modifier = modifier)
                 } else {
                     AutoFitText(word, style = textStyle, modifier = modifier)
@@ -395,11 +467,27 @@ fun RowScope.SuggestionItem(words: SuggestedWords, idx: Int, isPrimary: Boolean,
 fun isKeyStyledTheme(): Boolean =
     LocalKeyboardScheme.current.extended.advancedThemeOptions.keyBackgrounds != null
 
-private val WrenSuggestionShape = RoundedCornerShape(7.dp)
+private val WrenSuggestionShape = RoundedCornerShape(5.dp)
+
+@Composable
+private fun suggestionKeyBackground(pressed: Boolean = false): Modifier {
+    if(LocalKeyboardScheme.current.primary != Color(0xFFFF8710)) {
+        return Modifier.padding(vertical = 1.5.dp).clip(WrenSuggestionShape)
+            .background(Brush.verticalGradient(listOf(Color(0xFF3E3E3E), Color(0xFF060606))), WrenSuggestionShape)
+            .border(1.dp, Color(0xFF0E0E0E), WrenSuggestionShape)
+    }
+    val context = LocalContext.current
+    val drawable = remember(context, pressed) { if(pressed) org.futo.inputmethod.latin.uix.theme.presets.pressedKey(context) else org.futo.inputmethod.latin.uix.theme.presets.letterKey(context) }
+    return Modifier.drawBehind {
+        drawable.setBounds(0, 0, size.width.toInt(), size.height.toInt())
+        drawable.draw(drawContext.canvas.nativeCanvas)
+    }
+}
 
 @Composable fun RowScope.SuggestionSeparator() {
     if(isKeyStyledTheme()) {
-        Spacer(Modifier.width(6.dp))
+        // SwiftKey strip (review item 3): 6px gap between chips at 420dpi
+        Spacer(Modifier.width(0.dp))
         return
     }
     Box(
@@ -507,34 +595,122 @@ fun makeSuggestionLayout(words: SuggestedWords, blacklist: SuggestionBlacklist?,
 }
 
 @Composable
-fun RowScope.SuggestionItems(words: SuggestedWords, onClick: (i: Int) -> Unit, onLongClick: (i: Int) -> Unit) {
+fun RowScope.SuggestionItems(words: SuggestedWords, onClick: (i: Int) -> Unit, onLongClick: (i: Int) -> Unit, trailingSlot: (@Composable () -> Unit)? = null) {
     val layout = makeSuggestionLayout(
         words = words,
         blacklist = null,
         swipeTailRemovePrimarySuggestion = useDataStoreValue(DisplayTop4Setting)
     )
 
-    val suggestionItem = @Composable { suggestion: SuggestedWordInfo? ->
+    // WrenBoard: the centre slot (the best word) is always bold, as in SwiftKey and the approved render.
+    val boldCentre = isKeyStyledTheme()
+    var centreSuggestion: SuggestedWordInfo? = null
+    // SwiftKey strip (review item 3): chip widths 256/344/258px at 1080px and a 105px-empty right
+    // edge. 1.5 item-15 candidate (Tab-proposed, NOT owner-approved, pending actual-pixel WBDBG
+    // verification at the real density): asymmetric per-slot weights 0.9770/1.3128/0.9842, which
+    // with 40dp left and 40dp right margins plus two 2.3dp gaps land 255.97/344.00/257.9px at
+    // 1080px/420dpi. Baseline (S11, owner-approved 2026-11-01): uniform side weights 0.98/1.32/0.99
+    // with a 42dp left margin, giving 253.97/342.09/256.57px.
+    val leftWeight = 257f
+    val centreWeight = 345f
+    val rightWeight = 258f
+    var slotIndex = 0
+    val renderItem: @Composable (SuggestedWordInfo?, Float?) -> Unit = { suggestion, overrideWeight ->
+        val w = overrideWeight ?: when (slotIndex++ % 3) { 0 -> leftWeight; 1 -> centreWeight; else -> rightWeight }
         if(suggestion != null) {
             val idx = words.indexOf(suggestion)
             SuggestionItem(
                 words,
                 idx,
-                isPrimary = idx == SuggestedWords.INDEX_OF_AUTO_CORRECTION,
-                forcePrimary = suggestion == layout.swipePrimaryElement,
+                isPrimary = !boldCentre && idx == SuggestedWords.INDEX_OF_AUTO_CORRECTION,
+                forcePrimary = if (boldCentre) suggestion == centreSuggestion && w == centreWeight else suggestion == layout.swipePrimaryElement,
                 onClick = { onClick(idx) },
                 onLongClick = { onLongClick(idx) },
-                isEmoji = suggestion in layout.emojiMatches
+                isEmoji = suggestion in layout.emojiMatches,
+                slotWeight = w
             )
+        } else if(isKeyStyledTheme()) {
+            // empty chip box, kept visible (S11)
+            Box(Modifier
+                .weight(w)
+                .fillMaxHeight()
+                .then(suggestionKeyBackground()))
         } else {
-            Spacer(Modifier.weight(1.0f))
+            Spacer(Modifier.weight(w))
         }
     }
 
+    val suggestionItem: @Composable (SuggestedWordInfo?) -> Unit = { renderItem(it, null) }
+
+    // WrenBoard 1.5 item 12 (Tab's pinned candidate for owner review - not owner-approved): the
+    // save-word confirmation takes the centre chip for 1.2 s, three boxes kept, then suggestions return.
+    val saveNotice by WrenSaveWordNotice.notice.collectAsState()
+    if (saveNotice != null) {
+        LaunchedEffect(saveNotice) { delay(1200); WrenSaveWordNotice.clear() }
+        val noticeInfo = SuggestedWordInfo(saveNotice!!.text, "", SuggestedWordInfo.MAX_SCORE,
+            SuggestedWordInfo.KIND_PREDICTION, Dictionary.DICTIONARY_HARDCODED,
+            SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE)
+        val noticeWords = SuggestedWords(ArrayList(listOf(noticeInfo)), null, null, false, false, false,
+            SuggestedWords.INPUT_STYLE_TYPING, 0)
+        suggestionItem(null)
+        SuggestionSeparator()
+        centreSuggestion = noticeInfo
+        SuggestionItem(noticeWords, 0, isPrimary = false, onClick = { }, onLongClick = { },
+            forcePrimary = isKeyStyledTheme(), isEmoji = false, slotWeight = centreWeight)
+        SuggestionSeparator()
+        suggestionItem(null)
+        if (isKeyStyledTheme()) Box(Modifier.width(40.dp).fillMaxHeight(), contentAlignment = Alignment.Center) { trailingSlot?.invoke() }
+        return
+    }
+
+    // Typed word left, what Space will commit in the middle, emoji alternatives right.
+    // Keep empty chip geometry stable while the engine is starting or returning no words.
+    if (isKeyStyledTheme() && !layout.isGestureBatch) {
+        val candidates = layout.sortedMatches
+        centreSuggestion = spaceCommitSuggestion(layout.autocorrectMatch, layout.verbatimWord, candidates)
+        val left = leftSuggestion(layout.verbatimWord, centreSuggestion, candidates) { it.mWord }
+        val rightPick = if (layout.emojiMatches.isEmpty()) candidates.firstOrNull { it.mWord != centreSuggestion?.mWord && it.mWord != left?.mWord } else null
+        val chipScale = rememberChipTextScale(listOf(left?.mWord, centreSuggestion?.mWord, rightPick?.mWord), listOf(leftWeight, centreWeight, rightWeight))
+        CompositionLocalProvider(LocalChipTextScale provides chipScale) {
+            renderItem(left, leftWeight)
+            SuggestionSeparator()
+            renderItem(centreSuggestion, centreWeight)
+            SuggestionSeparator()
+            if (layout.emojiMatches.isNotEmpty()) {
+                renderItem(layout.emojiMatches[0], rightWeight / 2f)
+                SuggestionSeparator()
+                renderItem(layout.emojiMatches.getOrNull(1), rightWeight / 2f)
+            } else {
+                renderItem(rightPick, rightWeight)
+            }
+        }
+        Box(Modifier.width(40.dp).fillMaxHeight(), contentAlignment = Alignment.Center) { trailingSlot?.invoke() }
+        return
+    }
+
     when {
-        layout.isGestureBatch ||
-                (layout.emojiMatches.isEmpty() && layout.presentableSuggestions.size <= 1) ->
+        layout.isGestureBatch ->
             suggestionItem(layout.presentableSuggestions.firstOrNull())
+
+        layout.emojiMatches.isEmpty() && layout.presentableSuggestions.isEmpty() -> {
+            // WrenBoard 1.5 item 14 (review candidate): zero actual suggestions - hide all boxes,
+            // preserve the full strip height and slot geometry, no divider. (S11's kept boxes are
+            // for the one/two-word case below, not for an empty strip.)
+            Spacer(Modifier.weight(leftWeight))
+            Spacer(Modifier.weight(centreWeight))
+            Spacer(Modifier.weight(rightWeight))
+        }
+
+        layout.emojiMatches.isEmpty() && layout.presentableSuggestions.size == 1 -> {
+
+            // boxes, word in the centre, empty boxes kept - SwiftKey's layout.
+            suggestionItem(null)
+            SuggestionSeparator()
+            centreSuggestion = layout.presentableSuggestions.firstOrNull()
+            suggestionItem(layout.presentableSuggestions.firstOrNull())
+            SuggestionSeparator()
+            suggestionItem(null)
+        }
 
         layout.autocorrectMatch != null -> {
             var supplementalSuggestionIndex = 0
@@ -544,6 +720,7 @@ fun RowScope.SuggestionItems(words: SuggestedWords, onClick: (i: Int) -> Unit, o
                 suggestionItem(layout.emojiMatches[0])
             }
             SuggestionSeparator()
+            centreSuggestion = layout.autocorrectMatch
             suggestionItem(layout.autocorrectMatch)
             SuggestionSeparator()
 
@@ -562,20 +739,39 @@ fun RowScope.SuggestionItems(words: SuggestedWords, onClick: (i: Int) -> Unit, o
                 suggestionItem(layout.emojiMatches[0])
             }
             SuggestionSeparator()
+            centreSuggestion = layout.sortedMatches.getOrNull(0)
             suggestionItem(layout.sortedMatches.getOrNull(0))
             SuggestionSeparator()
             suggestionItem(layout.sortedMatches.getOrNull(supplementalSuggestionIndex))
         }
     }
+
+    // SwiftKey strip (review item 3): 105px of empty space on the right at 1080px/420dpi
+    if (isKeyStyledTheme() && !layout.isGestureBatch) {
+        Box(Modifier.width(40.dp).fillMaxHeight(), contentAlignment = Alignment.Center) { trailingSlot?.invoke() }
+    }
+}
+
+/** WrenBoard 1.6 (item 51): the toolbar's thin outline versions of the default buttons (others keep their icon). */
+fun wrenToolbarIcon(icon: Int): Int = when (icon) {
+    R.drawable.clipboard_manager -> R.drawable.wren_tb_clipboard
+    R.drawable.smile -> R.drawable.wren_tb_emoji
+    R.drawable.mic_fill -> R.drawable.wren_tb_mic
+    R.drawable.wren_share -> R.drawable.wren_tb_share
+    R.drawable.wren_info -> R.drawable.wren_tb_info
+    else -> icon
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LazyItemScope.ActionItem(idx: Int, action: Action, onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit, width: androidx.compose.ui.unit.Dp = 56.dp) {
+fun LazyItemScope.ActionItem(idx: Int, action: Action, onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit, width: androidx.compose.ui.unit.Dp = 56.dp, swiftKeyIcons: Boolean = false) {
 
+    val wbView = LocalView.current
+    val wbName = stringResource(action.name)
     val modifier = Modifier
         .width(width)
         .fillMaxHeight()
+        .onGloballyPositioned { c -> if (org.futo.inputmethod.latin.BuildConfig.DEBUG) { val loc = IntArray(2); wbView.getLocationOnScreen(loc); val p = c.positionInRoot(); WbDebug.logWindow("ACTION name=${wbName.replace(' ', '_')} cx=${(loc[0] + p.x + c.size.width / 2).toInt()} cy=${(loc[1] + p.y + c.size.height / 2).toInt()}") } }
 
     val contentCol = LocalKeyboardScheme.current.onBackground
 
@@ -584,12 +780,21 @@ fun LazyItemScope.ActionItem(idx: Int, action: Action, onSelect: (Action) -> Uni
         .combinedClickable(
             onLongClick = action.altPressImpl?.let { { onLongSelect(action) } },
             onClick = { onSelect(action) }), contentAlignment = Center) {
-        Icon(
-            painter = painterResource(id = action.icon),
-            contentDescription = stringResource(action.name),
-            tint = contentCol,
-            modifier = Modifier.size(20.dp),
-        )
+        if (swiftKeyIcons && action == MoreActionsAction) {
+            val manager = LocalManager.current
+            val active = !LocalInspectionMode.current && manager.getLatinIMEForDebug().uixManager.currWindowAction.value == MoreActionsAction
+            val motion = if(LocalInspectionMode.current) remember { mutableStateOf(false) } else manager.getLatinIMEForDebug().uixManager.moreClosePending
+            WrenMoreIcon(active, Modifier.size(24.dp), play = active || motion.value, onFinished = { if(!active) motion.value = false })
+        } else {
+            Icon(
+                // WrenBoard 1.6 (item 51): thin-outline toolbar artwork on key-styled themes (approved mock-up 01)
+                painter = painterResource(id = if (swiftKeyIcons) wrenToolbarIcon(action.icon) else action.icon),
+                contentDescription = stringResource(action.name),
+                tint = contentCol,
+                // SwiftKey parity (item 46): 21.3 dp icon box on key-styled themes
+                modifier = Modifier.size(if (swiftKeyIcons) 21.3.dp else 20.dp),
+            )
+        }
     }
 }
 
@@ -635,45 +840,10 @@ fun ActionItemSmall(action: Action, onSelect: (Action) -> Unit, onLongSelect: (A
 fun ActionItems(onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
-    val actions = if(!LocalInspectionMode.current) {
-        useDataStoreValue(FavoriteActions)
-    } else {
-        FavoriteActions.default
-    }
-
-    val scrollItemIndex = if(LocalInspectionMode.current) { 0 } else {
-        remember {
-            context.getSettingBlocking(ActionBarScrollIndexSetting)
-        }
-    }
-
-    val scrollItemOffset = if(LocalInspectionMode.current) { 0 } else {
-        remember {
-            context.getSettingBlocking(ActionBarScrollOffsetSetting)
-        }
-    }
-
-    // WrenBoard: emoji lives on the bottom-row action key AND in the toolbar. The action editor
-    // de-duplicates across categories, so mirror emoji into the toolbar whenever it is the
-    // action key. Moving emoji elsewhere (or disabling it) removes it from both places.
-    val editorMap = if(!LocalInspectionMode.current) {
-        useDataStoreValue(ActionsSettings)
-    } else {
-        ActionsSettings.default
-    }
-    val emojiIsActionKey = remember(editorMap) {
-        editorMap.toActionEditorItems().ensureWellFormed().toActionMap()[ActionCategory.ActionKey]
-            ?.firstOrNull() == EmojiAction
-    }
-
-    val actionItems = remember(actions, emojiIsActionKey) {
-        val base = actions.toActionList().toSet().toMutableList()
-        if(emojiIsActionKey && !base.contains(EmojiAction)) {
-            val voiceIdx = base.indexOf(VoiceInputAction)
-            base.add(if(voiceIdx >= 0) voiceIdx + 1 else 0, EmojiAction)
-        }
-        base.toList()
-    }
+    val unified = org.futo.inputmethod.latin.uix.actions.useUnifiedActions()
+    val actionItems = unified.visible.mapNotNull { org.futo.inputmethod.latin.uix.actions.AllActionsMap[it] }.filter { it.shownInEditor }.take(12)
+    val scrollItemIndex = 0
+    val scrollItemOffset = 0
 
     val lazyListState = rememberLazyListState(scrollItemIndex, scrollItemOffset)
 
@@ -686,18 +856,44 @@ fun ActionItems(onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit) {
 
     val gradientColor = LocalKeyboardScheme.current.keyboardSurfaceDim
 
-    val drawLeftGradient = remember { derivedStateOf { lazyListState.firstVisibleItemIndex > 0 } }
+    // WrenBoard 1.2's even spread shows every button including More - no scroll fade, or the
+    // trailing "..." sits under the gradient and reads dim brown (review nit) instead of orange.
+    val evenSpreadForGradient = actionItems.size in 1..7
+    val drawLeftGradient = remember { derivedStateOf { !evenSpreadForGradient && lazyListState.firstVisibleItemIndex > 0 } }
     val drawRightGradient = remember(actionItems) { derivedStateOf {
-        lazyListState.layoutInfo.visibleItemsInfo.isNotEmpty()
+        !evenSpreadForGradient
+                && lazyListState.layoutInfo.visibleItemsInfo.isNotEmpty()
                 && actionItems.isNotEmpty()
                 && (lazyListState.layoutInfo.visibleItemsInfo.lastOrNull()?.key != actionItems.lastOrNull()?.name)
     } }
 
+    val swiftKeySlots = isKeyStyledTheme()
+    if (swiftKeySlots) {
+        // Up to six visible actions, plus the fixed More entry. Fewer actions fill the row evenly.
+        BoxWithConstraints(Modifier.safeKeyboardPadding().fillMaxSize()) {
+            val shown = actionItems.filter { it != MoreActionsAction }.take(wrenToolbarSlots(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)) + MoreActionsAction
+            val pitch = maxWidth / shown.size
+            Row(Modifier.fillMaxHeight().align(Alignment.Center)) {
+                LazyRow(userScrollEnabled = false) {
+                    items(shown.size, key = { shown[it].name }) {
+                        ActionItem(it, shown[it], onSelect, onLongSelect, pitch, swiftKeyIcons = true)
+                    }
+                }
+            }
+        }
+        return
+    }
+
     BoxWithConstraints(Modifier.safeKeyboardPadding()) {
-        // WrenBoard: the approved layout spreads the toolbar actions evenly across the row
-        // (no overflow button); more than 7 actions fall back to a scrolling row.
-        val evenSpread = actionItems.size in 1..7
-        val itemWidth = if (evenSpread) maxWidth / actionItems.size else 56.dp
+        // WrenBoard 1.2: the approved toolbar spreads up to seven chosen buttons plus More (always last)
+        // evenly across the row; more than that falls back to FUTO's scrolling row with More first.
+        val evenSpread = actionItems.size <= 6
+        val shown = if (evenSpread) actionItems.filter { it != MoreActionsAction } + MoreActionsAction else actionItems
+        val itemWidth = if (evenSpread) maxWidth / shown.size else 56.dp
+        if (org.futo.inputmethod.latin.BuildConfig.DEBUG) {
+            val wbNames = shown.map { stringResource(it.name) }
+            LaunchedEffect(wbNames) { WbDebug.logWindow("TOOLBAR " + wbNames.joinToString("|") { it.replace(' ', '_') }) }
+        }
         LazyRow(state = lazyListState) {
             if (!evenSpread) {
                 item {
@@ -706,8 +902,8 @@ fun ActionItems(onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit) {
                     }, onLongSelect = { })
                 }
             }
-            items(actionItems.size, key = { actionItems[it].name }) {
-                ActionItem(it, actionItems[it], onSelect, onLongSelect, itemWidth)
+            items(shown.size, key = { shown[it].name }) {
+                ActionItem(it, shown[it], onSelect, onLongSelect, itemWidth)
             }
         }
 
@@ -756,19 +952,22 @@ fun ExpandActionsButton(isActionsOpen: Boolean, onClick: () -> Unit) {
     val bgCol = LocalKeyboardScheme.current.keyboardContainer
     val fgCol = LocalKeyboardScheme.current.onKeyboardContainer
 
-    val circleRadius = with(LocalDensity.current) {
-        16.dp.toPx()
-    }
-
     val styled = isKeyStyledTheme()
-    val strokePx = with(LocalDensity.current) { 1.5.dp.toPx() }
+    // SwiftKey parity (pixel spec v1.1 item 43): 29.9 dp circle at x 3.2-32.7 dp, 1.2 dp ring, fill #655341
+    val circleRadius = with(LocalDensity.current) {
+        (if (styled) 14.95.dp else 14.dp).toPx()
+    }
+    val strokePx = with(LocalDensity.current) { (if (styled) 1.2.dp else 1.5.dp).toPx() }
+    val wbView = LocalView.current
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .width(42.dp)
+            .width(if (styled) 35.9.dp else 38.dp)
+            .onGloballyPositioned { c -> if (org.futo.inputmethod.latin.BuildConfig.DEBUG) { val loc = IntArray(2); wbView.getLocationOnScreen(loc); val p = c.positionInRoot(); WbDebug.logWindow("CHEVRON open=$isActionsOpen cx=${(loc[0] + p.x + c.size.width / 2).toInt()} cy=${(loc[1] + p.y + c.size.height / 2).toInt()}") } }
             .rotate(
+                // WrenBoard: chevron points UP while the toolbar is tucked away and DOWN while it is open
                 if (isActionsOpen) {
-                    if(styled) 90.0f else -90.0f
+                    if(styled) 180.0f else -90.0f
                 } else {
                     0.0f
                 }
@@ -776,7 +975,7 @@ fun ExpandActionsButton(isActionsOpen: Boolean, onClick: () -> Unit) {
             .fillMaxHeight()
             .drawBehind {
                 drawCircle(
-                    color = if(styled) Color(0xFF4A3B2C) else bgCol,
+                    color = if(styled) Color(0xFF655341) else bgCol,
                     radius = circleRadius,
                     style = Fill
                 )
@@ -792,7 +991,7 @@ fun ExpandActionsButton(isActionsOpen: Boolean, onClick: () -> Unit) {
         colors = IconButtonDefaults.iconButtonColors(contentColor = fgCol)
     ) {
         Icon(
-            painter = painterResource(id = R.drawable.chevron_right),
+            painter = painterResource(id = if(styled) R.drawable.wren_chevron_thin_up else R.drawable.chevron_right),
             contentDescription = stringResource(
                 if (!isActionsOpen) R.string.keyboard_actionbar_expand_actions_talkback
                 else R.string.keyboard_actionbar_collapse_actions_talkback
@@ -894,27 +1093,25 @@ fun ActionBar(
 
     val useDoubleHeight = isActionsExpanded && oldActionBar.value == false
 
+    val styledToolbar = isKeyStyledTheme()
+    val toolbarRowHeight = if (styledToolbar) ToolbarRowHeight else suggestionBarHeight()
     Column(Modifier
         .height(
-            ActionBarHeight * (if (useDoubleHeight) 2 else 1).let {
-                if(needToUseExpandableSuggestionUi) {
-                    it - 1
-                } else {
-                    it
-                }
-            }
+            (if (useDoubleHeight) toolbarRowHeight else 0.dp) +
+                    (if (needToUseExpandableSuggestionUi) 0.dp else suggestionBarHeight())
         )
         .semantics {
             testTag = "ActionBar"
             testTagsAsResourceId = true
         }) {
         if(isActionsExpanded && !oldActionBar.value) {
-            ActionSep()
+            // SwiftKey parity (item 44): no line on top of the toolbar row on key-styled themes
+            if (!styledToolbar) ActionSep()
 
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1.0f),
+                    .height(toolbarRowHeight),
                 color = LocalKeyboardScheme.current.keyboardSurfaceDim//actionBarColor()
             ) {
                 ActionItems(onActionActivated, onActionAltActivated)
@@ -922,12 +1119,13 @@ fun ActionBar(
         }
 
         if(needToUseExpandableSuggestionUi) return@Column
-        ActionSep()
+        // PARITY 13: SwiftKey has no divider under the strip on the WrenBoard skin
+        if(!LocalThemeProvider.current.keyBorders) ActionSep()
 
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1.0f), color = actionBarColor()
+                .height(suggestionBarHeight()), color = actionBarColor()
         ) {
             Row(Modifier.safeKeyboardPadding()) {
                 ExpandActionsButton(isActionsExpanded) {
@@ -960,11 +1158,28 @@ fun ActionBar(
                             && inlineSuggestions.isNotEmpty()
                         ) {
                             InlineSuggestions(inlineSuggestions)
-                        } else if(quickClipState != null) {
+                        } else if(quickClipState != null && (!styledToolbar || words == null || words.isEmpty)) {
+                            // WrenBoard 1.10: the clipboard pill no longer takes the
+                            // suggestion strip over while there are words to show; the clipboard stays one tap away
+                            // on the toolbar and the strip's clipboard button.
                             QuickClipView(quickClipState, onQuickClipDismiss)
                         } else if (words != null) {
+                            // WrenBoard 1.9 (item 3): any toolbar action can be pinned to the
+                            // right end of the strip as a bare icon, no key box, chevron-height ink,
+                            // mirroring the round chevron on the left (approved render 02).
+                            val stripPinnedActions = if(styledToolbar) {
+                                (if(!LocalInspectionMode.current) org.futo.inputmethod.latin.uix.settings.useDataStoreValue(PinnedActions) else PinnedActions.default).toActionList()
+                            } else emptyList()
+                            val stripPinned = stripPinnedActions.firstOrNull()
+                            val showStripClipboard = styledToolbar && stripPinned == null && org.futo.inputmethod.latin.uix.settings.useDataStoreValue(WrenClipboardStripSetting) && inlineSuggestions.isEmpty()
                             SuggestionItems(
                                 words,
+                                trailingSlot = if(stripPinned != null || showStripClipboard) ({
+                                    val stripAction = stripPinned ?: ClipboardHistoryAction
+                                    androidx.compose.material3.IconButton(onClick = { onActionActivated(stripAction) }, modifier = Modifier.fillMaxSize()) {
+                                        Icon(painterResource(wrenToolbarIcon(stripAction.icon)), contentDescription = stringResource(stripAction.name), tint = LocalKeyboardScheme.current.onKeyboardContainer, modifier = Modifier.size(23.8.dp, 29.9.dp))
+                                    }
+                                }) else null,
                                 onClick = {
                                     suggestionStripListener.pickSuggestionManually(
                                         words.getInfo(it)
@@ -984,7 +1199,11 @@ fun ActionBar(
                         }
 
                         if(inlineSuggestions.isEmpty()) {
-                            PinnedActionItems(onActionActivated, onActionAltActivated)
+                            if (!styledToolbar && org.futo.inputmethod.latin.uix.settings.useDataStoreValue(WrenClipboardStripSetting)) {
+                                androidx.compose.material3.IconButton(onClick = { onActionActivated(ClipboardHistoryAction) }, modifier = Modifier.width(if(styledToolbar) 35.9.dp else 38.dp).fillMaxHeight()) {
+                                    Icon(painterResource(R.drawable.wren_tb_clipboard), contentDescription = stringResource(R.string.wren_home_clipboard), tint = LocalKeyboardScheme.current.onKeyboardContainer, modifier = Modifier.size(21.3.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -1002,8 +1221,10 @@ fun ActionWindowBar(
     onBack: () -> Unit,
     onExpand: () -> Unit
 ) {
-    Column(Modifier.height(ActionBarHeight)) {
-        ActionSep()
+    Column(Modifier.height(suggestionBarHeight())) {
+        // WrenBoard 1.5 item 5d (Tab's cosmetic value, candidate): no 1dp divider between the
+        // toolbar and the suggestion strip on the Wren skin - the toolbar colour runs straight in.
+        if(!LocalThemeProvider.current.keyBorders) ActionSep()
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1036,12 +1257,12 @@ fun ActionWindowBar(
 }
 
 @Composable
-private fun CloseActionWindowButton(onClose: () -> Unit) {
+private fun CloseActionWindowButton(onClose: () -> Unit, width: androidx.compose.ui.unit.Dp = 42.dp) {
     val color = LocalKeyboardScheme.current.primary
     IconButton(
         onClick = onClose,
         modifier = Modifier
-            .width(42.dp)
+            .width(width)
             .fillMaxHeight()
             .drawBehind {
                 drawCircle(color = color, radius = size.width / 3.0f + 1.0f)
@@ -1065,8 +1286,10 @@ fun CollapsibleSuggestionsBar(
     words: SuggestedWords?,
     suggestionStripListener: SuggestionStripViewListener,
 ) {
-    Column(Modifier.height(ActionBarHeight)) {
-        ActionSep()
+    Column(Modifier.height(suggestionBarHeight())) {
+        // WrenBoard 1.5 item 5d (Tab's cosmetic value, candidate): no 1dp divider between the
+        // toolbar and the suggestion strip on the Wren skin - the toolbar colour runs straight in.
+        if(!LocalThemeProvider.current.keyBorders) ActionSep()
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1075,9 +1298,17 @@ fun CollapsibleSuggestionsBar(
         {
             Row(Modifier.safeKeyboardPadding()) {
                 if(showClose) {
-                    CloseActionWindowButton(onClose)
+                    // 1.5 item 5g (Tab's cosmetic target, candidate, NOT owner-approved): the close
+                    // circle takes the SAME 40dp leading slot as the normal spacer, so opening a
+                    // docked window (voice bar) no longer shifts the suggestion chips - same start x,
+                    // same widths. Circle radius tracks the width (1px smaller than the 42dp case).
+                    Box(Modifier.width(40.dp).fillMaxHeight()) {
+                        CloseActionWindowButton(onClose, width = 40.dp)
+                    }
                 } else {
-                    Spacer(Modifier.width(42.dp))
+                    // 1.5 item-15 candidate (see weights note below): 40dp = the 105px left margin of
+                    // Tab's 1080px geometry; baseline was 42dp.
+                    Spacer(Modifier.width(40.dp))
                 }
 
                 if (words != null) {
@@ -1138,18 +1369,24 @@ class ExampleListener : SuggestionStripViewListener {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CandidateItem(modifier: Modifier, it: SuggestedWordInfo, listener: SuggestionStripViewListener, width: Dp, last: Boolean = false) {
+private fun CandidateItem(modifier: Modifier, it: SuggestedWordInfo, listener: SuggestionStripViewListener, width: Dp, last: Boolean = false, expanded: Boolean = false) {
+    val pumpkin = LocalKeyboardScheme.current.primary == Color(0xFFFF8710)
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val word = it.mWord
     val description = it.mCandidateDescription
     val color = LocalKeyboardScheme.current.onSurface
     val textStyle =
-        suggestionStylePrimary.copy(color = color).withCustomFont()
+        suggestionStylePrimary.copy(color = color, letterSpacing = if(pumpkin) 0.sp else 0.5.sp).withCustomFont()
     val descTextStyle =
         suggestionStyleCandidateDescription.copy(color = color.copy(alpha = 0.5f)).withCustomFont() // TODO: High contrast for high contrast theme
     Row(
         modifier
             .width(width)
+            .then(if(pumpkin && expanded) Modifier.padding(1.dp).background(if(pressed) Color(0xFF4C4C4C) else Color.Black).padding(5.dp) else Modifier)
             .combinedClickable(
+                interactionSource = interaction,
+                indication = if(pumpkin && expanded) null else LocalIndication.current,
                 enabled = word != null,
                 onClick = {
                     listener.pickSuggestionManually(
@@ -1326,7 +1563,7 @@ private fun RowScope.InlineCandidates(
                 }
             }
             itemsIndexed(wordList) { i, it ->
-                CandidateItem(Modifier.height(ActionBarHeight), it,
+                CandidateItem(Modifier.height(suggestionBarHeight()), it,
                     listener = suggestionStripListener,
                     last = i == wordList.size-1,
                     width = with(LocalDensity.current) {
@@ -1447,7 +1684,7 @@ fun BoxScope.ActionBarWithExpandableCandidates(
 
     if(canShowSuggest) {
         Surface(
-            Modifier.fillMaxWidth().padding(0.dp, ActionBarHeight, 0.dp, 0.dp)
+            Modifier.fillMaxWidth().padding(0.dp, suggestionBarHeight(), 0.dp, 0.dp)
                 .heightIn(max = with(density) { keyboardOffset?.intValue?.toDp() ?: 0.dp })
                 .safeKeyboardPadding()
         ) {
@@ -1455,7 +1692,7 @@ fun BoxScope.ActionBarWithExpandableCandidates(
                 listToRender ?: emptyList(),
                 itemMeasurer = { measureWord(density, widths, it) }
             ) { allocatedWidth, item, isLast ->
-                CandidateItem(Modifier.height(ActionBarHeight), item, listener = suggestionStripListener, width=with(density) { allocatedWidth.toDp()  }, last=isLast)
+                CandidateItem(Modifier.height(suggestionBarHeight()), item, listener = suggestionStripListener, width=with(density) { allocatedWidth.toDp()  }, last=isLast, expanded=true)
             }
         }
     }
@@ -1465,7 +1702,7 @@ fun BoxScope.ActionBarWithExpandableCandidates(
                 testTag = "ActionBar"
                 testTagsAsResourceId = true
             }
-            .height(ActionBarHeight)
+            .height(suggestionBarHeight())
             .align(Alignment.TopCenter)
     ) {
         ActionSep()

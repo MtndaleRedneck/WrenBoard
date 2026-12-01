@@ -1,5 +1,6 @@
 package org.futo.inputmethod.latin
 
+import org.futo.inputmethod.latin.uix.actions.readUnifiedActions
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
+import org.futo.inputmethod.keyboard.KeyboardId
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.CompletionInfo
@@ -52,6 +54,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -243,6 +246,33 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         settingsRefreshRequired = false
     }
 
+    // WrenBoard 1.9 (item 6): while an action panel is open, the system navigation bar must show the
+    // back arrow (not the keyboard down-chevron), and pressing back closes the panel through
+    // onKeyDown -> uixManager.navigateActionBack(). setBackDisposition pushes the value to the
+    // OS immediately; UixManager calls this when panels open and close.
+    private val backDispositionHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingBackDispositionRepush: Runnable? = null
+
+    fun syncBackDispositionForPanels() {
+        val disposition = if(uixManager.hasOpenActionWindow()) BACK_DISPOSITION_ADJUST_NOTHING
+            else BACK_DISPOSITION_DEFAULT
+        setBackDisposition(disposition)
+        if(BuildConfig.DEBUG) android.util.Log.i("WB18_NAV",
+            "syncBackDisposition pushed=$disposition now=$backDisposition open=${uixManager.hasOpenActionWindow()} inputViewShown=$isInputViewShown")
+        // Tab 1 review (must-fix 4): SystemUI computes the navigation hint when the IME
+        // window status recalculates, which can land AFTER this push if the panel view has
+        // not attached yet. Re-push the same disposition shortly after; a duplicate push
+        // of the current value is harmless. A close cancels a pending open repush.
+        pendingBackDispositionRepush?.let { backDispositionHandler.removeCallbacks(it) }
+        val repush = Runnable {
+            setBackDisposition(disposition)
+            if(BuildConfig.DEBUG) android.util.Log.i("WB18_NAV",
+                "syncBackDisposition repushed=$disposition now=$backDisposition open=${uixManager.hasOpenActionWindow()} inputViewShown=$isInputViewShown")
+        }
+        pendingBackDispositionRepush = repush
+        backDispositionHandler.postDelayed(repush, 250)
+    }
+
     private var isNavigationBarVisible = false
     fun updateNavigationBarVisibility(visible: Boolean? = null) {
         if(visible != null) isNavigationBarVisible = visible
@@ -408,7 +438,19 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         imeManager.onCreate()
         latinIMELegacy.onCreate()
 
+        if(BuildConfig.DEBUG) org.futo.inputmethod.latin.uix.WbDebug.install(this)
+
         scheduleUpdateCheckingJob(this)
+        org.futo.inputmethod.latin.uix.actions.migrateToolbarForSaveWord(this)
+        // Migration primer must not block onCreate (1.10 (27)): a cold-start service has
+        // seconds before Android ANRs it, and runBlocking on a first DataStore read+write
+        // can outlast that under IO pressure (captured: service-execution ANR, workers
+        // idle). The edit is atomic, idempotent and restart-safe, and every real consumer
+        // (useUnifiedActions' LaunchedEffect) primes the same key off the main thread, so
+        // the synchronous edge bought nothing.
+        // Dispatchers.IO matters: readUnifiedActions is runBlocking internally, so a plain
+        // lifecycleScope.launch would still park the service main thread (ChatGPT (27) review).
+        launchJob { withContext(Dispatchers.IO) { readUnifiedActions() } }
         launchJob { uixManager.showUpdateNoticeIfNeeded() }
 
         launchJob {
@@ -469,6 +511,14 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         launchJob {
             dataStore.data.collect {
                 CrashLoggingApplication.logPreferences(it)
+            }
+        }
+
+        // Regenerate keyboard ids when the optional 123 long-press is changed.
+        launchJob {
+            getSettingFlow(org.futo.inputmethod.latin.settings.ClipboardOn123Setting).drop(1).collect {
+                latinIMELegacy.loadSettings()
+                invalidateKeyboard(true)
             }
         }
 
@@ -617,7 +667,12 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         return latinIMELegacy.setCandidatesView(view)
     }
 
+    // Monotonic editor/view lifetime identity for async action completions. No text stored.
+    var actionEditorGeneration: Long = 0
+        private set
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        actionEditorGeneration++
         super.onStartInput(attribute, restarting)
         latinIMELegacy.onStartInput(attribute, restarting)
         uixManager.inputStarted(attribute)
@@ -626,6 +681,8 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // WrenBoard 1.6 (item 10): number/phone fields show SwiftKey's pad without strip or toolbar.
+        uixManager.onInputStartingForPad(info)
         onSizeMaybeUpdated()
         imeManager.onStartInput()
         latinIMELegacy.onStartInputView(info, restarting)
@@ -635,6 +692,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        actionEditorGeneration++
         super.onFinishInputView(finishingInput)
         latinIMELegacy.onFinishInputView(finishingInput)
         uixManager.onInputFinishing()
@@ -642,6 +700,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     }
 
     override fun onFinishInput() {
+        actionEditorGeneration++
         super.onFinishInput()
         latinIMELegacy.onFinishInput()
         uixManager.onInputFinishing()
@@ -688,6 +747,9 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
             candidatesStart,
             candidatesEnd
         )
+        // 1.10: refresh the suggestion-strip starter-words guard on cursor moves (event-driven,
+        // outside Compose draw), so the write-time guard does not go stale on no-write selection changes.
+        uixManager.onSelectionUpdated()
     }
 
     override fun onExtractedTextClicked() {
@@ -789,12 +851,51 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         latinIMELegacy.updateFullscreenMode()
     }
 
+    private var actionBackConsumed = false
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        // WrenBoard 1.4 (panel back behavior): system Back closes an open toolbar
+        // panel instead of hiding the keyboard; the keyboard hides only from the
+        // plain keyboard view.
+        if (keyCode == KeyEvent.KEYCODE_BACK && (actionBackConsumed || uixManager.navigateActionBack())) {
+            actionBackConsumed = true
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK && org.futo.inputmethod.latin.BuildConfig.DEBUG) {
+            org.futo.inputmethod.latin.uix.WbDebug.logBack("down", isInputViewShown, currentInputConnection != null)
+        }
         return latinIMELegacy.onKeyDown(keyCode, event) || super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && actionBackConsumed) {
+            actionBackConsumed = false
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK && org.futo.inputmethod.latin.BuildConfig.DEBUG) {
+            org.futo.inputmethod.latin.uix.WbDebug.logBack("up", isInputViewShown, currentInputConnection != null)
+        }
         return latinIMELegacy.onKeyUp(keyCode, event) || super.onKeyUp(keyCode, event)
+    }
+
+    // WrenBoard 1.4 (panel back behavior): if the keyboard model is still on the symbols
+    // page when a panel closes, switch the state machine back to alphabet. Conditional on
+    // the actual model: an UNCONDITIONAL reset here (30a63f040) landed letters but the
+    // clipboard swipe-delete drag was cancelled mid-gesture in CI runs 41380027248/41380053762,
+    // while the plain close path (e2f006431) kept swipe working but left symbols stuck
+    // (runs 41383097163/41383122296). Reset only when the model actually needs it.
+    fun onActionWindowClosedRestoreLetters() {
+        val switcher = latinIMELegacy.mKeyboardSwitcher ?: return
+        val elementId = switcher.keyboard?.mId?.mElementId
+        if (org.futo.inputmethod.latin.BuildConfig.DEBUG) {
+            org.futo.inputmethod.latin.uix.WbDebug.logRestore(elementId)
+        }
+        if (elementId == org.futo.inputmethod.keyboard.KeyboardId.ELEMENT_SYMBOLS
+                || elementId == org.futo.inputmethod.keyboard.KeyboardId.ELEMENT_SYMBOLS_SHIFTED) {
+            currentInputEditorInfo?.let { editorInfo ->
+                switcher.resetKeyboardStateToAlphabet(editorInfo, latinIMELegacy.currentAutoCapsState)
+            }
+        }
     }
 
     override fun updateVisibility(shouldShowSuggestionsStrip: Boolean, fullscreenMode: Boolean) {
@@ -876,6 +977,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     private var overrideEditorInfo: EditorInfo? = null
     fun overrideInputConnection(to: InputConnection?, editorInfo: EditorInfo?) {
         if(to == this.overrideInputConnection && editorInfo == overrideEditorInfo) return
+        actionEditorGeneration++
 
         imeManager.onFinishInput()
         this.overrideInputConnection = to

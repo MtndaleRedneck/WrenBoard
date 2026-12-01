@@ -4,11 +4,16 @@ import android.content.Context
 import android.graphics.Rect
 import android.util.Log
 import androidx.compose.ui.unit.Dp
+import org.futo.inputmethod.latin.uix.theme.getThemeOption
+import org.futo.inputmethod.latin.uix.theme.orDefault
 import org.futo.inputmethod.keyboard.KeyConsts
 import org.futo.inputmethod.keyboard.internal.KeyboardLayoutElement
+import org.futo.inputmethod.keyboard.internal.KeyboardLayoutKind
 import org.futo.inputmethod.keyboard.internal.KeyboardParams
+import org.futo.inputmethod.keyboard.internal.isAlphabet
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.common.Constants
+import org.futo.inputmethod.latin.uix.getSettingBlocking
 import org.futo.inputmethod.latin.uix.DynamicThemeProvider
 import org.futo.inputmethod.latin.uix.actions.throwIfDebug
 import kotlin.math.floor
@@ -96,7 +101,8 @@ val ArrowRow = Row(
         repeatableEnabled = true
     ),
     splittable = false,
-    rowHeight = 0.8
+    // SwiftKey parity (spec v1.1 item 15): 38.8 dp arrow keys + 2.5 dp gap, as a fraction of the letter pitch.
+    rowHeight = ArrowRowHeight
 )
 
 data class LayoutParams(
@@ -113,7 +119,8 @@ data class LayoutEngine(
     val layoutParams: LayoutParams
 ) {
     val horizontalGap = layoutParams.gap
-    val verticalGap = layoutParams.gap * 2
+    // SwiftKey list item 4: SwiftKey's row gap is the gap itself, not doubled (14px -> ~6px).
+    val verticalGap = layoutParams.gap
 
     val effectiveRows = keyboard.getEffectiveRows(params.mId.mNumberRowMode)
 
@@ -132,8 +139,9 @@ data class LayoutEngine(
                     (it.numRowMode.displayWhenExplicitlyInactive && !params.mId.mNumberRow)
         }
 
+        // WrenBoard 1.6 (item 10, pixel spec v1.1 item 64): SwiftKey's number/phone pad has no arrow row.
         val finalRows = filteredRows +
-                if(params.mId.mArrowRow) { listOf(ArrowRow) } else { emptyList() }
+                if(params.mId.mArrowRow && !layoutParams.element.kind.isSwiftKeyPad) { listOf(ArrowRow) } else { emptyList() }
 
         finalRows
     }
@@ -142,9 +150,14 @@ data class LayoutEngine(
 
 
     private val totalRowHeight = params.mId.mHeight.toFloat()
+    private val compactSymbolRows = layoutParams.element.kind == KeyboardLayoutKind.Symbols &&
+            keyboard.id in setOf("symbols", "symbols_shift") &&
+            keyboard.rowHeightMode == RowHeightMode.FillHeight
 
-    private val horizontalGapPx = (horizontalGap.value * density)
-    private val verticalGapPx = (verticalGap.value * density)
+    // Pumpkin draws its own outer margins; preserve other themes' layout gap.
+    private val pumpkinTheme = getThemeOption(context, context.getSettingBlocking(org.futo.inputmethod.latin.uix.THEME_KEY)).orDefault(context).key == "WrenBoard"
+    private val horizontalGapPx = if(pumpkinTheme) 0f else horizontalGap.value * density
+    private val verticalGapPx = if(pumpkinTheme) 0f else verticalGap.value * density
     private val rowHeightPx = computeRowHeight()
     private val bottomRowHeightPx = when(keyboard.bottomRowHeightMode) {
         BottomRowHeightMode.Fixed -> layoutParams.standardRowHeight
@@ -152,6 +165,7 @@ data class LayoutEngine(
     }
 
     private fun computeRowHeight(): Double {
+        if (compactSymbolRows) return layoutParams.standardRowHeight
         val normalKeyboardHeight = totalRowHeight
 
         // divide by total row height
@@ -185,10 +199,31 @@ data class LayoutEngine(
     private val minimumKeyWidth = regularKeyWidth / 2
 
     private val minFunctionalKeyWidth = layoutWidth * keyboard.minimumFunctionalKeyWidth
-    private val maxFunctionalKeyWidth = (layoutWidth * maxOf(0.15f,
-        keyboard.overrideWidths[KeyWidth.FunctionalKey] ?: 0.15f))
+    // WrenBoard 1.4 SwiftKey parity (item 4): a layout's FunctionalKey overrideWidths entry is the exact cap
+    // (qwerty: 0.1315 -> shift/backspace ~134px at 1080px, leaving SwiftKey's inner gaps); default stays 0.15.
+    private val maxFunctionalKeyWidth = (layoutWidth * (keyboard.overrideWidths[KeyWidth.FunctionalKey] ?: 0.15f))
 
     private val bottomRegularKeyWidth = 0.1f * layoutWidth
+
+    // WrenBoard 1.6 (item 10): the email/web-address variant of the default bottom row.
+    private fun isSwiftKeyEmailRow(row: Row): Boolean =
+        layoutParams.element.kind.isAlphabet && params.mId.isEmailOrUrlField()
+                && row.keys.any { it is FieldVariantKey }
+
+    // WrenBoard 1.6 (item 10, pixel spec v1.1 item 67): in SwiftKey's email row 123 and return are 40.2 dp
+    // (113 px of 1080), not the letter rows' functional width (a layout's FunctionalKey override would
+    // otherwise win); the space bar takes what is left.
+    private fun swiftKeyEmailRowWidths(row: List<LayoutEntry.Key>, widths: Map<KeyWidth, Float>): Map<KeyWidth, Float> {
+        val oldFunctional = widths[KeyWidth.FunctionalKey] ?: return widths
+        val newFunctional = layoutWidth * SwiftKeyEmailFunctionalWidth
+        val numFunctional = row.count { it.data.width == KeyWidth.FunctionalKey }
+        val numGrow = row.count { it.data.width == KeyWidth.Grow }
+        if (numFunctional == 0 || numGrow == 0) return widths
+        return widths.toMutableMap().apply {
+            put(KeyWidth.FunctionalKey, newFunctional)
+            put(KeyWidth.Grow, (widths[KeyWidth.Grow] ?: 0.0f) + numFunctional * (oldFunctional - newFunctional) / numGrow)
+        }
+    }
 
 
     private fun computeRegularKeyWidth(layoutWidth: Int = this.layoutWidth): Float {
@@ -357,10 +392,36 @@ data class LayoutEngine(
         computedRowWithoutWidths: List<LayoutEntry.Key>,
         widths: Map<KeyWidth, Float>,
         height: Float,
-        splittable: Boolean
+        splittable: Boolean,
+        isBottomRow: Boolean = false,
+        swiftKeyEmailRow: Boolean = false
     ): LayoutRow {
         val computedRow = computedRowWithoutWidths.map { key ->
             LayoutEntry.Key(key.data, widths[key.data.width]!!, key.rowSpan)
+        }.let { row ->
+            // SwiftKey bottom row (owner-approved 480/156): enter is 1.5 letter pitches
+            // (156px at 1080px), the Grow space bar absorbs the delta (500px -> 480px).
+            // WrenBoard 1.6 (item 10): the email row's return key keeps its own 113 px width.
+            if (!isBottomRow || swiftKeyEmailRow) {
+                row
+            } else {
+                val enterWidth = 1.5f * regularKeyWidth
+                val delta = enterWidth - (widths[KeyWidth.FunctionalKey] ?: enterWidth)
+                if (delta <= 0.0f || row.none { it.data.width == KeyWidth.Grow }) {
+                    row
+                } else {
+                    row.map { key ->
+                        when {
+                            key.data.code == Constants.CODE_ENTER ->
+                                LayoutEntry.Key(key.data, key.widthPx + delta, key.rowSpan, key.heightOverride)
+                            key.data.code == Constants.CODE_SPACE &&
+                                key.data.width == KeyWidth.Grow ->
+                                LayoutEntry.Key(key.data, key.widthPx - delta, key.rowSpan, key.heightOverride)
+                            else -> key
+                        }
+                    }
+                }
+            }
         }
 
         val totalRowWidth = computedRow.sumOf { it.widthPx.toDouble() }.toFloat()
@@ -448,7 +509,7 @@ data class LayoutEngine(
                 preWidths.map { it[KeyWidth.FunctionalKey]!! }
                     .filter { it > minimumKeyWidth }
                     .minOrNull() ?: minimumKeyWidth
-            ).coerceIn(minFunctionalKeyWidth, maxFunctionalKeyWidth)
+            ).coerceIn(minFunctionalKeyWidth, maxOf(minFunctionalKeyWidth, maxFunctionalKeyWidth))
 
             computedRowWithoutWidths.mapIndexed { i, it ->
                 computeRowWidths(
@@ -460,7 +521,13 @@ data class LayoutEngine(
                     } else {
                         functionalWidth
                     }
-                )
+                ).let { widths ->
+                    if (rows[i].isBottomRow && isSwiftKeyEmailRow(rows[i])) {
+                        swiftKeyEmailRowWidths(it, widths)
+                    } else {
+                        widths
+                    }
+                }
             }
         }
 
@@ -468,6 +535,9 @@ data class LayoutEngine(
         val computedRowWithWidths = computedRowWithoutWidths.mapIndexed { i, row ->
             val height = if(rows[i].isBottomRow) {
                 bottomRowHeightPx
+            } else if (compactSymbolRows && rows[i] != ArrowRow) {
+                // Full, unstretched main caps, including the symbol number row.
+                layoutParams.standardRowHeight
             } else {
                 (rows[i].rowHeight * rowHeightPx)
             }
@@ -476,7 +546,9 @@ data class LayoutEngine(
                 row,
                 rowWidths[i],
                 height.toFloat(),
-                rows[i].splittable
+                rows[i].splittable,
+                rows[i].isBottomRow,
+                swiftKeyEmailRow = rows[i].isBottomRow && isSwiftKeyEmailRow(rows[i])
             )
         }
 
@@ -650,7 +722,10 @@ data class LayoutEngine(
                             && it.mLabel != data.label
                 }?.mLabel ?: ""
 
-            // If we have no explicit hint and show hints setting is enabled (or we are in symbols menu),
+            // S9: SwiftKey's symbol pages show no hint glyphs on the symbol keys
+            layoutParams.element.kind == KeyboardLayoutKind.Symbols -> ""
+
+            // If we have no explicit hint and show hints setting is enabled,
             // set this to null which will later automatically select a hint based on
             // the first element of moreKeys
             else -> null
@@ -734,7 +809,12 @@ data class LayoutEngine(
                     val rightGap = if(i >= row.size / 2 && !entry.data.anchored) { row.getOrNull(i + 1) as? LayoutEntry.Gap } else { null }
 
                     val keyHeight = entry.heightOverride?.roundToInt() ?: height
-                    addKey(idx, colNum, entry.data, currentX.roundToInt(), y, entry.widthPx.roundToInt(), keyHeight, leftGap, rightGap)
+                    // S10: round each key's right edge from the cumulative float position instead of
+                    // rounding width and x independently - independent rounding drifted all leftover
+                    // to the left at 420dpi (6px left / 0 right margins instead of symmetric 3/3).
+                    val keyLeft = currentX.roundToInt()
+                    val keyRight = (currentX + entry.widthPx).roundToInt()
+                    addKey(idx, colNum, entry.data, keyLeft, y, keyRight - keyLeft, keyHeight, leftGap, rightGap)
 
                     // i != colNum because of Gap entries
                     colNum += 1
@@ -745,8 +825,14 @@ data class LayoutEngine(
         }
     }
 
-    private fun addRowAlignLeft(idx: Int, row: List<LayoutEntry>, y: Int, height: Int)
-            = addRow(idx, row, 0.0f, y, height)
+    private fun addRowAlignLeft(idx: Int, row: List<LayoutEntry>, y: Int, height: Int) {
+        // WrenBoard 1.4 SwiftKey parity (side margins): Key.drawX already centers each key's
+        // trailing gap (drawX = x + horizontalGap / 2), so rows anchored at x=0 draw with
+        // symmetric 3/3 margins at 1080x2400. A row-level half-gap shift here double-shifts the
+        // drawn boxes (measured 7px left / 1px right at e9aca56fc). One-handed and split halves
+        // keep their deliberate flush anchoring.
+        addRow(idx, row, 0.0f, y, height)
+    }
 
     private fun addRowAlignRight(idx: Int, row: List<LayoutEntry>, y: Int, height: Int) {
         val startingOffset = params.mId.mWidth - row.sumOf { it.widthPx.toDouble() }.toFloat()
@@ -783,7 +869,10 @@ data class LayoutEngine(
 
         val rows = computeRows(this.rows)
 
-        val totalKeyboardHeight = addKeys(rows).let { totalRowHeight.roundToInt() } + layoutParams.size.padding.bottom
+        val drawnRowsHeight = addKeys(rows)
+        // Compact symbol pages occupy only their actual rows. Other layouts retain
+        // their existing allocated height; do not leave a blank band above the keys.
+        val totalKeyboardHeight = (if (compactSymbolRows) drawnRowsHeight else totalRowHeight.roundToInt()) + layoutParams.size.padding.bottom
 
         params.mOccupiedHeight = totalKeyboardHeight - verticalGapPx.roundToInt()
         params.mOccupiedWidth = params.mId.mWidth

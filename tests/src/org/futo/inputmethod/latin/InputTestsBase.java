@@ -16,6 +16,7 @@
 
 package org.futo.inputmethod.latin;
 
+import androidx.test.InstrumentationRegistry;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Point;
@@ -28,6 +29,8 @@ import android.text.style.CharacterStyle;
 import android.text.style.SuggestionSpan;
 import android.util.Log;
 import android.view.LayoutInflater;
+
+import org.futo.inputmethod.keyboard.KeyboardTheme;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -209,6 +212,7 @@ public class InputTestsBase extends ServiceTestCase<LatinIME> {
         if (null == Looper.myLooper()) {
             Looper.prepare();
         }
+        android.util.Log.i("WBDBG", "TESTSTEP setUp: begin");
         setupService();
         mLatinIMELegacy = getService().getLatinIMELegacy();
         setDebugMode(true);
@@ -216,12 +220,30 @@ public class InputTestsBase extends ServiceTestCase<LatinIME> {
                 true, true /* defaultValue */);
         mPreviousAutoCorrectSetting = setBooleanPreference(Settings.PREF_AUTO_CORRECTION,
                 DEFAULT_AUTO_CORRECTION, DEFAULT_AUTO_CORRECTION);
-        getService().onCreate();
+        // The compose-backed LatinIME.onCreate() mutates a LifecycleRegistry, which
+        // enforces that lifecycle calls happen on the main thread, while this base
+        // class drives the service from the instrumentation thread. Run just this
+        // call on the main thread.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(new Runnable() {
+            @Override public void run() {
+                getService().onCreate();
+            }
+        });
         EditorInfo ei = new EditorInfo();
         final InputConnection ic = mEditText.onCreateInputConnection(ei);
-        final LayoutInflater inflater =
-                (LayoutInflater)getContext().getSystemService(Context.LAYOUT_INFLATER_SERVICE);
-        final ViewGroup vg = new FrameLayout(getContext());
+        // Mirror production exactly (KeyboardSwitcher.java:396-400): wrap the SERVICE in a
+        // ContextThemeWrapper carrying the keyboard theme and inflate with that context.
+        // LayoutInflater.from(getService()) is NOT sufficient under ServiceTestCase: the
+        // service's base context is the test's mock context, so getSystemService returns a
+        // mock-context inflater (rev23 run 41646020391 re-threw "Could not find
+        // DynamicThemeProviderOwner"). The explicit wrapper guarantees the chain the view
+        // hierarchy requires: wrapper -> LatinIME service, which implements
+        // DynamicThemeProviderOwner and is an InputMethodService (the UI context the
+        // androidx.window layout listener unwraps to).
+        final android.view.ContextThemeWrapper themeContext = new android.view.ContextThemeWrapper(
+                getService(), KeyboardTheme.getKeyboardTheme(getService()).mThemeId);
+        final LayoutInflater inflater = LayoutInflater.from(themeContext);
+        final ViewGroup vg = new FrameLayout(themeContext);
         mInputView = inflater.inflate(R.layout.input_view, vg);
         ei = enrichEditorInfo(ei);
         getService().onCreateInputMethodInterface().startInput(ic, ei);
@@ -230,12 +252,14 @@ public class InputTestsBase extends ServiceTestCase<LatinIME> {
         getService().onCreateInputView();
         getService().onStartInputView(ei, false);
         mInputConnection = ic;
+        android.util.Log.i("WBDBG", "TESTSTEP setUp: before changeLanguage");
         changeLanguage("en_US");
         // Run messages to avoid the messages enqueued by startInputView() and its friends
         // to run on a later call and ruin things. We need to wait first because some of them
         // can be posted with a delay (notably,  MSG_RESUME_SUGGESTIONS)
         sleep(DELAY_TO_WAIT_FOR_PREDICTIONS_MILLIS);
         runMessages();
+        android.util.Log.i("WBDBG", "TESTSTEP setUp: done");
     }
 
     @Override
@@ -266,6 +290,19 @@ public class InputTestsBase extends ServiceTestCase<LatinIME> {
         // Empty class
     }
     protected void runMessages() {
+        // Bounded pump: drain this thread's message queue, then exit 300ms later via a
+        // self-posted interrupt. The historical exit condition (a queued runnable throwing
+        // InterruptRunMessagesException) no longer exists anywhere in the tree, so an
+        // unbounded Looper.loop() hangs forever here (CI run 43184631241).
+        final Looper looper = Looper.myLooper();
+        if (null == looper) {
+            return;
+        }
+        new android.os.Handler(looper).postDelayed(new Runnable() {
+            @Override public void run() {
+                throw new InterruptRunMessagesException();
+            }
+        }, 300);
         try {
             Looper.loop();
         } catch (InterruptRunMessagesException e) {
@@ -306,9 +343,11 @@ public class InputTestsBase extends ServiceTestCase<LatinIME> {
     }
 
     protected void type(final String stringToType) {
+        android.util.Log.i("WBDBG", "TESTSTEP type begin: " + stringToType);
         for (int i = 0; i < stringToType.length(); i = stringToType.offsetByCodePoints(i, 1)) {
             type(stringToType.codePointAt(i));
         }
+        android.util.Log.i("WBDBG", "TESTSTEP type end: " + stringToType);
     }
 
     protected Point getXY(final int codePoint) {

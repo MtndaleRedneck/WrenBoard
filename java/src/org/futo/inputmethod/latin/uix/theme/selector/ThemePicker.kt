@@ -8,6 +8,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,6 +76,7 @@ import org.futo.inputmethod.latin.uix.theme.presets.DefaultLightScheme
 import org.futo.inputmethod.latin.uix.theme.presets.DynamicDarkTheme
 import org.futo.inputmethod.latin.uix.theme.presets.DynamicLightTheme
 import org.futo.inputmethod.latin.uix.theme.presets.DynamicSystemTheme
+import org.futo.inputmethod.latin.uix.theme.presets.WrenBoardTheme
 import org.futo.inputmethod.latin.uix.theme.presets.VoiceInputTheme
 import org.futo.inputmethod.updates.openURI
 
@@ -156,32 +159,25 @@ fun ThemePreview(colors: KeyboardColorScheme, name: String, loading: Boolean, is
                 style = Typography.SmallMl
             )
 
-            // Keyboard contents
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(8.dp)
-            ) {
-                // Spacebar
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth(0.5f)
-                        .height(18.dp)
-                        .align(Alignment.BottomCenter),
-                    color = spacebarColor,
-                    shape = RoundedCornerShape(4.dp)
-                ) { }
-
-                // Enter key
-                Surface(
-                    modifier = Modifier
-                        .width(24.dp)
-                        .height(18.dp)
-                        .align(Alignment.BottomEnd)
-                        .padding(0.dp, 1.dp),
-                    color = actionColor,
-                    shape = RoundedCornerShape(4.dp)
-                ) { }
+            // Use the theme's actual key, container and accent colours in a miniature keyboard.
+            Column(Modifier.fillMaxSize().padding(top = 32.dp, start = 7.dp, end = 7.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").forEachIndexed { row, letters ->
+                    Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = (row * 4).dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        letters.forEach { letter ->
+                            Box(Modifier.weight(1f).fillMaxSize().background(colors.keyboardContainer, RoundedCornerShape(2.dp)),
+                                contentAlignment = Alignment.Center) {
+                                Text(letter.toString(), color = colors.onKeyboardContainer, fontSize = androidx.compose.ui.unit.TextUnit(7f, androidx.compose.ui.unit.TextUnitType.Sp))
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().height(15.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.weight(1f).fillMaxSize().background(spacebarColor, RoundedCornerShape(3.dp)))
+                    Box(Modifier.weight(3f).fillMaxSize().background(spacebarColor, RoundedCornerShape(3.dp)))
+                    Box(Modifier.weight(1f).fillMaxSize().background(actionColor, RoundedCornerShape(3.dp)))
+                }
             }
         }
     }
@@ -268,23 +264,10 @@ fun AddCustomThemeButton(short: Boolean = false, onClick: () -> Unit = { }) {
 
     val keyboardShape = RoundedCornerShape(8.dp)
 
-    Surface(
-        modifier = Modifier
-            .padding(12.dp)
-            .width(172.dp)
-            .height(if(short) 64.dp else 128.dp ),
-        onClick = { onClick() },
-        color = currColors.surfaceVariant,
-        shape = keyboardShape
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Icon(
-                Icons.Default.Add,
-                contentDescription = stringResource(R.string.theme_settings_add_new_theme),
-                modifier = Modifier
-                    .size(if(short) 32.dp else 48.dp)
-                    .align(Alignment.Center)
-            )
+    Surface(modifier = Modifier.padding(12.dp).width(172.dp).height(80.dp), onClick = onClick, color = currColors.surfaceVariant, shape = keyboardShape) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(28.dp))
+            Text("Create your own")
         }
     }
 }
@@ -296,25 +279,10 @@ fun VisitThemeStoreButton(short: Boolean = false) {
 
     val keyboardShape = RoundedCornerShape(8.dp)
 
-    Surface(
-        modifier = Modifier
-            .padding(12.dp)
-            .width(172.dp)
-            .height(if(short) 64.dp else 128.dp ),
-        onClick = {
-            context.openURI("https://keyboard.futo.tech/themes", true)
-        },
-        color = currColors.surfaceVariant,
-        shape = keyboardShape
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Icon(
-                painterResource(R.drawable.compass),
-                contentDescription = stringResource(R.string.theme_settings_visit_theme_store),
-                modifier = Modifier
-                    .size(if(short) 32.dp else 48.dp)
-                    .align(Alignment.Center)
-            )
+    Surface(modifier = Modifier.padding(12.dp).width(172.dp).height(80.dp), onClick = { context.openURI("https://keyboard.futo.tech/themes", true) }, color = currColors.surfaceVariant, shape = keyboardShape) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(painterResource(R.drawable.compass), contentDescription = null, modifier = Modifier.size(28.dp))
+            Text("Download more")
         }
     }
 }
@@ -352,17 +320,33 @@ fun ThemePicker(onDeleteCustomTheme: (String) -> Unit, onCustomTheme: () -> Unit
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             LazyVerticalGrid(
                 modifier = Modifier.fillMaxWidth(),
-                columns = GridCells.Adaptive(minSize = 172.dp),
+                columns = GridCells.Fixed(2),
                 horizontalArrangement = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
                     Arrangement.End
                 } else {
                     Arrangement.Start
                 }
             ) {
-                item(span = { GridItemSpan(maxCurrentLineSpan) }) {
-                    ScreenTitle(stringResource(R.string.theme_settings_custom_themes))
+                item { AddCustomThemeButton(true) { onCustomTheme() } }
+                item { VisitThemeStoreButton(true) }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    if(ZipThemes.ThemeFileName.fromSetting(currentTheme) == null) {
+                        CompositionLocalProvider(LocalLayoutDirection provides originalDirection) {
+                            SettingToggleDataStore(
+                                title = stringResource(R.string.theme_settings_key_borders),
+                                setting = KeyBordersSetting
+                            )
+                        }
+                    }
                 }
-
+                // First entry within the existing built-in list; keep selection and stored key unchanged.
+                item {
+                    ThemePreview(WrenBoardTheme, isSelected = WrenBoardTheme.key == currentTheme) {
+                        lifecycle.lifecycleScope.launch {
+                            context.setSetting(THEME_KEY, WrenBoardTheme.key)
+                        }
+                    }
+                }
                 items(customThemes.size) {
                     val name = customThemes[it]
                     ZipThemePreview(name, isSelected = currentTheme == name.toSetting(), modifier = Modifier, onLongClick = {
@@ -374,20 +358,6 @@ fun ThemePicker(onDeleteCustomTheme: (String) -> Unit, onCustomTheme: () -> Unit
                     }
                 }
 
-                item {
-                    AddCustomThemeButton(customThemes.isEmpty()) {
-                        onCustomTheme()
-                    }
-                }
-
-                item {
-                    VisitThemeStoreButton(customThemes.isEmpty())
-                }
-
-                item(span = { GridItemSpan(maxCurrentLineSpan) }) { }
-                item(span = { GridItemSpan(maxCurrentLineSpan) }) {
-                    ScreenTitle(stringResource(R.string.theme_settings_default_themes))
-                }
                 items(assetThemes) { name ->
                     ZipThemePreview(name, isSelected = currentTheme == name.toSetting(), modifier = Modifier, onLongClick = {}) {
                         lifecycle.lifecycleScope.launch {
@@ -396,8 +366,7 @@ fun ThemePicker(onDeleteCustomTheme: (String) -> Unit, onCustomTheme: () -> Unit
                     }
                 }
 
-                items(availableThemeOptions.size) {
-                    val themeOption = availableThemeOptions[it].second
+                items(availableThemeOptions.filterNot { it.first == WrenBoardTheme.key }) { (_, themeOption) ->
 
                     ThemePreview(themeOption, isSelected = themeOption.key == currentTheme) {
                         lifecycle.lifecycleScope.launch {
@@ -407,18 +376,9 @@ fun ThemePicker(onDeleteCustomTheme: (String) -> Unit, onCustomTheme: () -> Unit
                 }
 
 
-                item(span = { GridItemSpan(maxCurrentLineSpan) }) { }
+                item(span = { GridItemSpan(maxLineSpan) }) { }
 
-                item(span = { GridItemSpan(maxCurrentLineSpan) }) {
-                    if(ZipThemes.ThemeFileName.fromSetting(currentTheme) == null) {
-                        CompositionLocalProvider(LocalLayoutDirection provides originalDirection) {
-                            SettingToggleDataStore(
-                                title = stringResource(R.string.theme_settings_key_borders),
-                                setting = KeyBordersSetting
-                            )
-                        }
-                    }
-                }
+
             }
         }
     }

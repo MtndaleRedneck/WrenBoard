@@ -1,5 +1,11 @@
 package org.futo.inputmethod.updates
 
+import org.futo.inputmethod.latin.uix.settings.SettingsActivity
+
+import kotlinx.coroutines.Dispatchers
+
+import kotlinx.coroutines.CoroutineScope
+
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -54,6 +60,16 @@ val DISABLE_UPDATE_REMINDER = SettingsKey(booleanPreferencesKey("disable_update_
 
 val SKIPPED_UPDATE_VERSION = intPreferencesKey("skipped_update_version")
 
+// 1.10 resume-after-grant: Android kills the app process when "Allow from this source" is
+// granted (StorageManagerService kills on the MODE_ALLOWED transition), wiping the in-memory
+// pendingApk before the person comes back. The marker SELECTS the staged file for the
+// cold-start recheck only - version identity against the current update result, skip state,
+// the published digest and UpdateVerify's checks all gate any install; a marker alone never
+// authorizes one.
+val PENDING_INSTALL_VERSION = intPreferencesKey("pending_install_version")
+val PENDING_INSTALL_SHA256 = stringPreferencesKey("pending_install_sha256")
+val PENDING_INSTALL_ATTEMPT = longPreferencesKey("pending_install_attempt")
+
 val DEFER_MANUAL_UPDATE_UNTIL = longPreferencesKey("defer_manual_update_until")
 val DEFERMENT_VERSION = intPreferencesKey("defer_manual_update_version")
 const val MANUAL_UPDATE_PERIOD_MS = 1000L * 60L * 60L * 24L * 7L * 10L // Every ten weeks (~2.5 months)
@@ -105,7 +121,14 @@ fun Context.openURI(uri: String, newTask: Boolean = false) {
 }
 
 fun Context.openManualUpdateCheck() {
-    openURI(RELEASES_PAGE_URL, newTask = true)
+    // WrenBoard 1.3 (teardown item 16): 1.2 opened the releases page in the browser. Run the same check the
+    // automatic path uses, then open the in-app update screen, which reads the fresh result when it lands.
+    Toast.makeText(this, R.string.updates_card_checking, Toast.LENGTH_SHORT).show()
+    val appContext = applicationContext
+    CoroutineScope(Dispatchers.Main.immediate).launch {
+        checkForUpdateAndSaveToPreferences(appContext)
+        SettingsActivity.openToNavDest(appContext, "update")
+    }
 }
 
 @Composable
@@ -237,20 +260,10 @@ fun UpdatesCard(navController: NavHostController) {
 // Private Google Form route. Responses land in a private sheet; nothing is posted publicly.
 const val WRENBOARD_FEEDBACK_FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdgcWZuuFsv2z0hUlCfWbkVJ8RMsWI3Rwc5oP0WK89s6dCiOA/viewform"
 
-// Prefill entry IDs for the feedback form (message field stays empty for the user to write).
-private const val FEEDBACK_ENTRY_PHONE_MODEL = "entry.793045318"
-private const val FEEDBACK_ENTRY_ANDROID = "entry.1132607697"
-private const val FEEDBACK_ENTRY_APP_VERSION = "entry.904027313"
-
+// WrenBoard 1.6 (item 11): the form's field entries and the GitHub route live in WrenFeedback.kt (ported from
+// BingeMote). This card, shown in the classic FUTO look, opens the same Feedback page as the WrenBoard look.
 @Composable
-fun FeedbackCard() {
-    val context = LocalContext.current
-    val showPreview = remember { mutableStateOf(false) }
-
-    val deviceInfo = "App version: ${BuildConfig.VERSION_NAME}\n" +
-        "Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
-        "Device: ${Build.MANUFACTURER} ${Build.MODEL}"
-
+fun FeedbackCard(navController: NavHostController) {
     PaymentSurface(isPrimary = true) {
         PaymentSurfaceHeading(stringResource(R.string.feedback_card_title))
 
@@ -258,48 +271,10 @@ fun FeedbackCard() {
 
         Row(modifier = Modifier.fillMaxWidth()) {
             Button(onClick = {
-                showPreview.value = true
+                navController.navigate("feedback")
             }, modifier = Modifier.align(Alignment.CenterVertically)) {
                 Text(stringResource(R.string.feedback_card_button))
             }
         }
-    }
-
-    if(showPreview.value) {
-        AlertDialog(
-            onDismissRequest = { showPreview.value = false },
-            title = { Text(stringResource(R.string.feedback_preview_title)) },
-            text = { Text(stringResource(R.string.feedback_preview_body, deviceInfo)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showPreview.value = false
-                    val url = "https://github.com/MtndaleRedneck/WrenBoard/issues/new?body=" +
-                        Uri.encode(deviceInfo + "\n\n")
-                    context.openURI(url, newTask = true)
-                }) {
-                    Text(stringResource(R.string.feedback_route_github))
-                }
-            },
-            dismissButton = {
-                Row {
-                    if(WRENBOARD_FEEDBACK_FORM_URL.isNotEmpty()) {
-                        TextButton(onClick = {
-                            showPreview.value = false
-                            val url = WRENBOARD_FEEDBACK_FORM_URL +
-                                "?usp=pp_url" +
-                                "&" + FEEDBACK_ENTRY_PHONE_MODEL + "=" + Uri.encode("${Build.MANUFACTURER} ${Build.MODEL}") +
-                                "&" + FEEDBACK_ENTRY_ANDROID + "=" + Uri.encode("${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})") +
-                                "&" + FEEDBACK_ENTRY_APP_VERSION + "=" + Uri.encode(BuildConfig.VERSION_NAME)
-                            context.openURI(url, newTask = true)
-                        }) {
-                            Text(stringResource(R.string.feedback_route_form))
-                        }
-                    }
-                    TextButton(onClick = { showPreview.value = false }) {
-                        Text(stringResource(R.string.feedback_route_cancel))
-                    }
-                }
-            }
-        )
     }
 }

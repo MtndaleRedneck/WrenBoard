@@ -1,13 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Symbols/number-layout space glyph: an open bracket. SwiftKey parity (spec v1.1 item 56), measured on
+     SwiftKey symbols page on a Galaxy S22 Ultra: 32.0 dp wide x 9.2 dp tall, 3.0 dp stroke, square ends.
+     Original drawing. Tinted to the key label colour at draw time. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:width="32dp"
+    android:height="9.2dp"
+    android:viewportWidth="32"
+    android:viewportHeight="9.2">
   <path
-      android:pathData="M4,16L4,19C4,19.552 4.448,20 5,20L19,20C19.552,20 20,19.552 20,19L20,16"
-      android:strokeLineJoin="round"
-      android:strokeWidth="2"
-      android:fillColor="#00000000"
-      android:strokeColor="#ffffff"
-      android:strokeLineCap="round"/>
+      android:pathData="M1.5,0 L1.5,7.7 L30.5,7.7 L30.5,0"
+      android:strokeWidth="3"
+      android:strokeColor="#FFFFFF"
+      android:strokeLineCap="butt"
+      android:strokeLineJoin="miter"
+      android:fillColor="#00000000"/>
 </vector>

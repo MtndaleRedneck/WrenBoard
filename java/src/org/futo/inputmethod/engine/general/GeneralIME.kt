@@ -43,6 +43,7 @@ import org.futo.inputmethod.latin.inputlogic.InputLogic
 import org.futo.inputmethod.latin.settings.Settings
 import org.futo.inputmethod.latin.suggestions.SuggestionStripViewAccessor
 import org.futo.inputmethod.latin.uix.SettingsKey
+import org.futo.inputmethod.latin.uix.StarterWordsSetting
 import org.futo.inputmethod.latin.uix.actions.throwIfDebug
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.isDirectBootUnlocked
@@ -141,6 +142,7 @@ class GeneralIME(val helper: IMEHelper) : IMEInterface, WordLearner, SuggestionS
         val isWordBlacklisted = SuggestionBlacklist.getCapitalVariants(word, settings.current.mLocale).any { !suggestionBlacklist.isWordOk(it) }
         if(isWordBlacklisted) return
 
+        if (BuildConfig.DEBUG) android.util.Log.i("WBDBG", "STARTER learn id=${WrenLearnTrace.id()} at ${android.os.SystemClock.uptimeMillis()}")
         dictionaryFacilitator.addToUserHistory(
             word, wasCapitalized,
             ngramContext, timestamp,
@@ -259,6 +261,23 @@ class GeneralIME(val helper: IMEHelper) : IMEInterface, WordLearner, SuggestionS
         )
 
         cancelSync()
+        showStarterWordsIfEmpty()
+    }
+
+    // WrenBoard P0-7: in an empty field, ask for predictions the same way FUTO does after a space, so the strip
+    // shows starter words (from the dictionary and the user's own typing history) instead of nothing.
+    private fun showStarterWordsIfEmpty() {
+        try {
+            if (!helper.context.getSetting(StarterWordsSetting)) return
+            if (inputLogic.mWordComposer.isComposingWord) return
+            if (!inputLogic.mConnection.isConnected) return
+            val before = inputLogic.mConnection.getTextBeforeCursor(1, 0)
+            if (before.isNullOrEmpty()) {
+                updateSuggestions(SuggestedWords.INPUT_STYLE_TYPING)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "starter words skipped: ${e.javaClass.simpleName}")
+        }
     }
 
     var dictSyncJob: Job? = null
@@ -437,7 +456,7 @@ class GeneralIME(val helper: IMEHelper) : IMEInterface, WordLearner, SuggestionS
             )
         }
 
-        showSuggestionStrip(words)
+        showSuggestionStrip(starterWordsIfNeeded(withRunTogetherSplit(words, inputStyle, sequenceNumber), inputStyle, sequenceNumber))
         when(inputStyle) {
             SuggestedWords.INPUT_STYLE_TAIL_BATCH -> {
                 val updateBatch = {
@@ -600,12 +619,15 @@ class GeneralIME(val helper: IMEHelper) : IMEInterface, WordLearner, SuggestionS
 
             updateSuggestionJob = newJob
 
-            return runBlocking {
+            val waitStart = android.os.SystemClock.uptimeMillis()
+            val completed = runBlocking {
                 (withTimeoutOrNull(450L) {
                     newJob.join()
                     true
                 } == true)
             }
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER ensureCompleted=$completed elapsed=${android.os.SystemClock.uptimeMillis() - waitStart}ms")
+            return completed
         }
         return true
     }
@@ -753,6 +775,12 @@ class GeneralIME(val helper: IMEHelper) : IMEInterface, WordLearner, SuggestionS
         resetDictionaryFacilitator(force = true)
     }
 
+    override fun recreateUserHistoryDictionaries() {
+        // Force-reset re-reads settings (mUsePersonalizedDicts now true) and rebuilds the
+        // dictionary group WITH the user history subdictionary.
+        resetDictionaryFacilitator(force = true)
+    }
+
     override fun requestSuggestionRefresh() {
         inputLogic.mSuggestedWords?.let {
             onGetSuggestedWordsInternal(
@@ -777,9 +805,86 @@ class GeneralIME(val helper: IMEHelper) : IMEInterface, WordLearner, SuggestionS
     }
 
     override fun setNeutralSuggestionStrip() {
+        val starter = starterWordsIfNeeded(SuggestedWords.getEmptyInstance(), SuggestedWords.INPUT_STYLE_TYPING, sequenceId.get())
+        if (!starter.isEmpty) {
+            showSuggestionStrip(starter)
+            return
+        }
         inputLogic.setSuggestedWords(SuggestedWords.getEmptyInstance())
         helper.setNeutralSuggestionStrip(expandableCfg)
     }
+
+    /**
+     * WrenBoard P0-7: an empty field shows starter words. The prediction path (dictionary and the user's own
+     * typing history, plus the transformer when it is on) is asked first; only when it offers nothing in an
+     * empty field do the plain starters below stand in, so the strip is never blank. Never in fields that
+     * take no suggestions (passwords and the like), and only while the setting is on.
+     */
+    private fun starterSkip(why: String): Boolean {
+        if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER skip $why")
+        return true
+    }
+
+    /**
+     * WrenBoard 1.10 (SwiftKey offers "going blank" for "goingblank"): when the typed word is not a word but
+     * splits into two real words, offer the split right after the typed word. Words and dictionary only; no new data.
+     */
+    private fun withRunTogetherSplit(words: SuggestedWords, inputStyle: Int, sequenceNumber: Int): SuggestedWords {
+        try {
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "SPLIT gate style=$inputStyle empty=${words.isEmpty} composing=${inputLogic.mWordComposer.isComposingWord} typed=${inputLogic.mWordComposer.typedWord}")
+            if (inputStyle == SuggestedWords.INPUT_STYLE_TAIL_BATCH || inputStyle == SuggestedWords.INPUT_STYLE_UPDATE_BATCH || words.isEmpty) return words
+            if (!inputLogic.mWordComposer.isComposingWord) return words
+            val typed = inputLogic.mWordComposer.typedWord ?: return words
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "SPLIT valid going=${dictionaryFacilitator.isValidSpellingWord("going")} blank=${dictionaryFacilitator.isValidSpellingWord("blank")} whole=${dictionaryFacilitator.isValidSpellingWord(typed.lowercase())}")
+            val split = WrenWordSplit.best(typed) { dictionaryFacilitator.isValidSpellingWord(it) } ?: return words
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "SPLIT best='$split' list=${words.mSuggestedWordInfoList.joinToString("|") { it.mWord + ":" + it.kind }}")
+            // an engine candidate with the same text is moved to the front instead of being left further down
+            val list = ArrayList(words.mSuggestedWordInfoList.filter { it.mWord != split })
+            // first slot among the non-typed candidates, so it becomes the left chip whatever the engine's own order is
+            val at = list.indexOfFirst { it.kind != SuggestedWordInfo.KIND_TYPED }.let { if (it < 0) list.size else it }
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "SPLIT add '$split' at=$at of ${list.size}: ${list.joinToString("|") { it.mWord + ":" + it.kind }}")
+            list.add(at, SuggestedWordInfo(split, "", SuggestedWordInfo.MAX_SCORE - 1,
+                SuggestedWordInfo.KIND_CORRECTION, Dictionary.DICTIONARY_HARDCODED, SuggestedWordInfo.NOT_AN_INDEX,
+                SuggestedWordInfo.NOT_A_CONFIDENCE))
+            return SuggestedWords(list, words.mRawSuggestions, null, words.mTypedWordValid, words.mWillAutoCorrect,
+                words.mIsObsoleteSuggestions, inputStyle, sequenceNumber)
+        } catch (e: Exception) {
+            return words
+        }
+    }
+
+    private fun starterWordsIfNeeded(words: SuggestedWords, inputStyle: Int, sequenceNumber: Int): SuggestedWords {
+        try {
+            // only an empty field is touched; everything else is FUTO's strip as it came
+            val quiet = !words.isEmpty
+            fun skip(why: String) = quiet || starterSkip(why)
+            if (inputStyle == SuggestedWords.INPUT_STYLE_TAIL_BATCH || inputStyle == SuggestedWords.INPUT_STYLE_UPDATE_BATCH) return words
+            if (inputLogic.mWordComposer.isComposingWord && skip("composing")) return words
+            if (!settings.current.needsToLookupSuggestions() && skip("field takes no suggestions")) return words
+            if (!settings.current.isSuggestionsEnabledPerUserSettings && skip("suggestions off")) return words
+            if (!inputLogic.mConnection.isConnected && skip("not connected")) return words
+            val before = inputLogic.mConnection.getTextBeforeCursor(1, 0)
+            if (!before.isNullOrEmpty() && skip("text before cursor")) return words
+            // Empty field. Keep only the person's own typing-history words from FUTO's prediction, fill the rest with
+            // I / The / You; toggle off leaves the strip empty (WrenStarterWords).
+            val enabled = helper.context.getSetting(StarterWordsSetting)
+            val fromHistory = words.mSuggestedWordInfoList.filter { it.mSourceDict?.mDictType == Dictionary.TYPE_USER_HISTORY }
+            val chosen = WrenStarterWords.choose(fromHistory.map { it.mWord }, enabled)
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER ${if (!enabled) "setting off" else if (fromHistory.isEmpty()) "fallback" else "history"} chosen=${chosen.size} from=${words.size()} history=${fromHistory.size}")
+            if (chosen.isEmpty()) return SuggestedWords.getEmptyInstance()
+            val list = ArrayList<SuggestedWordInfo>()
+            chosen.forEach { w ->
+                list.add(fromHistory.firstOrNull { it.mWord == w } ?: SuggestedWordInfo(w, "", SuggestedWordInfo.MAX_SCORE,
+                    SuggestedWordInfo.KIND_PREDICTION, Dictionary.DICTIONARY_HARDCODED, SuggestedWordInfo.NOT_AN_INDEX,
+                    SuggestedWordInfo.NOT_A_CONFIDENCE))
+            }
+            return SuggestedWords(list, null, null, false, false, false, inputStyle, sequenceNumber)
+        } catch (e: Exception) {
+            starterSkip("error ${e.javaClass.simpleName}: ${e.message}")
+            return words
+        }
+    }
+
 
     override fun showSuggestionStrip(words: SuggestedWords?) {
         inputLogic.setSuggestedWords(words)

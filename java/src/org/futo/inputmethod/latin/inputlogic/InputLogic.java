@@ -17,6 +17,8 @@
 package org.futo.inputmethod.latin.inputlogic;
 
 import android.os.SystemClock;
+
+import org.futo.inputmethod.latin.BuildConfig;
 import android.text.SpannableString;
 import android.text.TextUtils;
 import android.text.style.SuggestionSpan;
@@ -117,6 +119,8 @@ public final class InputLogic {
     private final RecapitalizeStatus mRecapitalizeStatus = new RecapitalizeStatus();
 
     private int mDeleteCount;
+    // WrenBoard (item 7): true only while a held (repeating) backspace is being handled.
+    private boolean mKeepSuggestionStripOnReset = false;
     private long mLastKeyTime;
     public final TreeSet<Long> mCurrentlyPressedHardwareKeys = new TreeSet<>();
 
@@ -1420,6 +1424,21 @@ public final class InputLogic {
      */
     private void handleBackspaceEvent(final Event event, final InputTransaction inputTransaction,
             final int currentKeyboardScriptId) {
+        // WrenBoard (item 7): while backspace is HELD (key repeat), the word resets below must not
+        // blank the suggestion strip. Each repeat used to clear it, and the refreshed predictions
+        // always arrived after the next repeat had already cleared it again, so the row stayed
+        // empty for the whole hold. SwiftKey keeps the row filled; the strip now keeps its words
+        // until the next update replaces them.
+        mKeepSuggestionStripOnReset = event.isKeyRepeat();
+        try {
+            handleBackspaceEventInternal(event, inputTransaction, currentKeyboardScriptId);
+        } finally {
+            mKeepSuggestionStripOnReset = false;
+        }
+    }
+
+    private void handleBackspaceEventInternal(final Event event, final InputTransaction inputTransaction,
+            final int currentKeyboardScriptId) {
         mSpaceState = SpaceState.NONE;
         mDeleteCount++;
 
@@ -1970,17 +1989,62 @@ public final class InputLogic {
     }
 
     /**
+     * Finds the word just before the cursor so it can be recapitalized (SwiftKey-style).
+     * The editor selection itself is never touched: the span is only used for bookkeeping.
+     * @param settingsValues The current settings values.
+     * @return the text of the word just before the cursor, or null if there is none.
+     */
+    private String getWordJustBeforeCursorForRecapitalize(final SettingsValues settingsValues) {
+        final CharSequence before = mConnection.getTextBeforeCursor(
+                Constants.MAX_CHARACTERS_FOR_RECAPITALIZATION, 0);
+        if (TextUtils.isEmpty(before)) {
+            return null;
+        }
+        final SpacingAndPunctuations spacingAndPunctuations = settingsValues.mSpacingAndPunctuations;
+        int wordStart = before.length();
+        while (wordStart > 0) {
+            final int codePoint = Character.codePointBefore(before, wordStart);
+            if (spacingAndPunctuations.isWordSeparator(codePoint)) {
+                break;
+            }
+            wordStart -= Character.charCount(codePoint);
+        }
+        if (wordStart == before.length()) {
+            return null; // A separator is right before the cursor: no word to re-case.
+        }
+        return before.subSequence(wordStart, before.length()).toString();
+    }
+
+    /**
      * Performs a recapitalization event.
      * @param settingsValues The current settings values.
      */
     private void performRecapitalization(final SettingsValues settingsValues) {
-        // Only an explicit user selection is recapitalized, and only after a cursor move
-        // (FUTO behavior). With no selection a shift tap leaves the typed text alone and only
-        // affects the next letter, as in SwiftKey.
-        if (!mConnection.hasSelection() || !mRecapitalizeStatus.mIsEnabled()) {
+        // An explicit user selection is recapitalized as before. With no selection, a shift tap
+        // re-cases the word just typed (they, They, THEY) and its suggestions follow
+        // (WrenBoard 1.9 item 11, SwiftKey parity; supersedes the 2026-10-29 next-letter-only
+        // behavior).
+        final boolean hadSelection = mConnection.hasSelection();
+        // The cursor-move gate protects a STALE SELECTION after a field switch, so it gates
+        // the explicit-selection path BEFORE anything may enable the status.
+        if (hadSelection && !mRecapitalizeStatus.mIsEnabled()) {
             return;
         }
-        final int selectionStart = mConnection.getExpectedSelectionStart();
+        // The typing-recase path targets the live word at the cursor; typing is itself a
+        // cursor move, so enabling the status here is safe - and required, because
+        // RecapitalizeStatus.start() is a no-op while disabled (run 43189173110: the word
+        // was deleted and never reinserted). Field switches still reset it (disable() on
+        // start input), so stale selections stay blocked by the gate above.
+        if (!mRecapitalizeStatus.mIsEnabled()) {
+            mRecapitalizeStatus.enable();
+        }
+        final String wordJustBeforeCursor = hadSelection
+                ? null : getWordJustBeforeCursorForRecapitalize(settingsValues);
+        if (!hadSelection && TextUtils.isEmpty(wordJustBeforeCursor)) {
+            return; // No word to re-case: shift only affects the next letter.
+        }
+        final int selectionStart = mConnection.getExpectedSelectionStart()
+                - (hadSelection ? 0 : wordJustBeforeCursor.length());
         final int selectionEnd = mConnection.getExpectedSelectionEnd();
         final int numCharsSelected = selectionEnd - selectionStart;
         if (numCharsSelected > Constants.MAX_CHARACTERS_FOR_RECAPITALIZATION) {
@@ -1991,10 +2055,18 @@ public final class InputLogic {
         // If we have a recapitalize in progress, use it; otherwise, start a new one.
         if (!mRecapitalizeStatus.isStarted()
                 || !mRecapitalizeStatus.isSetAt(selectionStart, selectionEnd)) {
-            final CharSequence selectedText =
-                    mConnection.getSelectedText(0 /* flags, 0 for no styles */);
-            if (TextUtils.isEmpty(selectedText)) return; // Race condition with the input connection
-            mRecapitalizeStatus.start(selectionStart, selectionEnd, selectedText.toString(),
+            final String selectedText;
+            if (hadSelection) {
+                final CharSequence selectedTextCharSequence =
+                        mConnection.getSelectedText(0 /* flags, 0 for no styles */);
+                if (TextUtils.isEmpty(selectedTextCharSequence)) {
+                    return; // Race condition with the input connection
+                }
+                selectedText = selectedTextCharSequence.toString();
+            } else {
+                selectedText = wordJustBeforeCursor;
+            }
+            mRecapitalizeStatus.start(selectionStart, selectionEnd, selectedText,
                     settingsValues.mLocale,
                     settingsValues.mSpacingAndPunctuations.sortedWordSeparators);
             // We trim leading and trailing whitespace.
@@ -2004,10 +2076,21 @@ public final class InputLogic {
         mRecapitalizeStatus.rotate();
         mConnection.setSelection(selectionEnd, selectionEnd);
         mConnection.deleteTextBeforeCursor(numCharsSelected);
-        mConnection.commitText(mRecapitalizeStatus.getRecapitalizedString(), 1); // This was originally 0, but we no longer support 0
-        mConnection.send();
-        mConnection.setSelection(mRecapitalizeStatus.getNewCursorStart(),
-                mRecapitalizeStatus.getNewCursorEnd());
+        if (hadSelection) {
+            mConnection.commitText(mRecapitalizeStatus.getRecapitalizedString(), 1); // This was originally 0, but we no longer support 0
+            mConnection.send();
+            mConnection.setSelection(mRecapitalizeStatus.getNewCursorStart(),
+                    mRecapitalizeStatus.getNewCursorEnd());
+        } else {
+            // Keep the re-cased word composing so its suggestions follow the new case. The word
+            // goes back as composing text (never commit + recompose, which duplicates the word).
+            final String word = mRecapitalizeStatus.getRecapitalizedString();
+            final int[] codePoints = StringUtils.toCodePointArray(word);
+            mWordComposer.setComposingWord(codePoints,
+                    mImeHelper.getCodepointCoordinates(codePoints));
+            setComposingTextInternal(word, 1);
+            postUpdateSuggestionStrip(SuggestedWords.INPUT_STYLE_TYPING);
+        }
     }
 
     private void performAdditionToUserHistoryDictionary(final SettingsValues settingsValues,
@@ -2015,18 +2098,40 @@ public final class InputLogic {
         // If correction is not enabled, we don't add words to the user history dictionary.
         // That's to avoid unintended additions in some sensitive fields, or fields that
         // expect to receive non-words.
-        if (!settingsValues.mAutoCorrectionEnabledPerTextFieldSettings) return;
-        if (!settingsValues.isPersonalizationEnabled()) return;
-        if (settingsValues.mInputAttributes.mNoLearning) return;
+        // Debug diagnostics only: the trace id lifecycle is compiled out of release
+        // (these guards plus no-op release methods in WrenLearnTrace).
+        final int prevLearnTraceId = BuildConfig.DEBUG
+                ? org.futo.inputmethod.engine.general.WrenLearnTrace.id() : 0;
+        final int learnTraceId = BuildConfig.DEBUG
+                ? org.futo.inputmethod.engine.general.WrenLearnTrace.begin() : 0;
+        if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER learnEnter id=" + learnTraceId
+                + " at " + SystemClock.uptimeMillis());
+        try {
+        if (!settingsValues.mAutoCorrectionEnabledPerTextFieldSettings) {
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER learnSkip id=" + learnTraceId + " reason=autocorrectOff");
+            return;
+        }
+        if (!settingsValues.isPersonalizationEnabled()) {
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER learnSkip id=" + learnTraceId + " reason=personalizationOff");
+            return;
+        }
+        if (settingsValues.mInputAttributes.mNoLearning) {
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER learnSkip id=" + learnTraceId + " reason=noLearning");
+            return;
+        }
 
         if (mConnection.hasSlowInputConnection()) {
             // Since we don't unlearn when the user backspaces on a slow InputConnection,
             // turn off learning to guard against adding typos that the user later deletes.
             Log.w(TAG, "Skipping learning due to slow InputConnection.");
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER learnSkip id=" + learnTraceId + " reason=slowConn");
             return;
         }
 
-        if (TextUtils.isEmpty(suggestion)) return;
+        if (TextUtils.isEmpty(suggestion)) {
+            if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER learnSkip '(empty)' reason=empty");
+            return;
+        }
         final boolean wasAutoCapitalized =
                 mWordComposer.wasAutoCapitalized() && !mWordComposer.isMostlyCaps();
         final long timeStampInSeconds = TimeUnit.MILLISECONDS.toSeconds(
@@ -2034,9 +2139,15 @@ public final class InputLogic {
 
         StatsUtils.onWordLearned(mImeHelper.getContext(), suggestion);
 
+        if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER learnRequest id=" + learnTraceId
+                + " at " + SystemClock.uptimeMillis());
         mIme.addToHistory(suggestion, wasAutoCapitalized,
                 ngramContext, timeStampInSeconds, settingsValues.mBlockPotentiallyOffensive,
                 importance);
+        } finally {
+            if (BuildConfig.DEBUG)
+                org.futo.inputmethod.engine.general.WrenLearnTrace.restore(prevLearnTraceId);
+        }
     }
 
     private boolean ensureSuggestionStripCompleted(final SettingsValues settingsValues,
@@ -2475,7 +2586,7 @@ public final class InputLogic {
             final boolean clearSuggestionStrip) {
         final boolean shouldFinishComposition = mWordComposer.isComposingWord();
         resetComposingState(true /* alsoResetLastComposedWord */);
-        if (clearSuggestionStrip) {
+        if (clearSuggestionStrip && !mKeepSuggestionStripOnReset) {
             mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
         }
         mConnection.resetCachesUponCursorMoveAndReturnSuccess(newSelStart, newSelEnd,
@@ -2720,6 +2831,7 @@ public final class InputLogic {
         // Complete any pending suggestions query first
         if(!ensureSuggestionStripCompleted(settingsValues, separator)) {
             mConnection.finishComposingText();
+            learnAbandonedTypedWord(settingsValues);
             mWordComposer.reset(true);
             return false;
         }
@@ -2757,6 +2869,30 @@ public final class InputLogic {
             }
         }
         return true;
+    }
+
+    /**
+     * Learning half of an abandoned auto-correct commit (suggestions missed their time
+     * budget): the typed text is finalized as-is, so it must be learned exactly as a
+     * typed-word commit would learn it, or a slow device silently stops building typing
+     * history. Package-private so instrumented wiring tests can drive the real path.
+     */
+    void learnAbandonedTypedWord(final SettingsValues settingsValues) {
+        final String abandonedTypedWord =
+                WrenAbandonedCommitLearning.wordToLearn(mWordComposer.getTypedWord());
+        if (BuildConfig.DEBUG) Log.i("WBDBG", "STARTER abandonCommit hasWord="
+                + (abandonedTypedWord != null) + " at " + SystemClock.uptimeMillis());
+        if (abandonedTypedWord != null) {
+            final NgramContext ngramContext = mConnection.getNgramContextFromNthPreviousWord(
+                    settingsValues.mSpacingAndPunctuations,
+                    WrenAbandonedCommitLearning.nthPreviousWord(mWordComposer.isComposingWord()));
+            // Same learning-pipeline order as commitChosenWord: onWordCommitted updates
+            // per-locale dictionary confidence first; without it addToUserHistory's
+            // confidence-based group selection can silently refuse the write.
+            mDictionaryFacilitator.onWordCommitted(abandonedTypedWord);
+            performAdditionToUserHistoryDictionary(settingsValues, abandonedTypedWord,
+                    ngramContext, -1 /* importance, same as commitTyped */);
+        }
     }
 
     /**

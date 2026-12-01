@@ -1,5 +1,6 @@
 package org.futo.inputmethod.latin.uix
 
+import org.futo.inputmethod.latin.uix.actions.clipboard.wbPos
 import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
@@ -113,6 +114,7 @@ import org.futo.inputmethod.latin.BuildConfig
 import org.futo.inputmethod.latin.FoldingOptions
 import org.futo.inputmethod.latin.LanguageSwitcherDialog
 import org.futo.inputmethod.latin.LatinIME
+import org.futo.inputmethod.latin.uix.actions.MoreActionsAction
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.RichInputMethodManager
 import org.futo.inputmethod.latin.SuggestedWords
@@ -259,6 +261,16 @@ fun BoxScope.KeyboardBackground(
             Box(Modifier
                 .matchParentSize()
                 .background(backgroundBrush))
+        }
+        // WrenBoard (pixel spec v1.1 items 22-23): a theme with both a board gradient and its own
+        // navigation-bar colour ends the gradient at the keyboard and fills the bar area flat, as
+        // SwiftKey does, instead of stretching the gradient under the navigation bar.
+        !useThumbnail && colorScheme.keyboardBackgroundGradient != null && colorScheme.navigationBarColor != null -> {
+            val navHeight = navBarHeight()
+            Column(Modifier.matchParentSize()) {
+                Box(Modifier.fillMaxWidth().weight(1f).background(backgroundBrush))
+                Box(Modifier.fillMaxWidth().height(navHeight).background(colorScheme.navigationBarColor!!))
+            }
         }
         else -> Box(Modifier
             .background(backgroundBrush)
@@ -592,7 +604,23 @@ class UixManager(private val latinIME: LatinIME) {
     }
 
     private val shouldShowSuggestionStrip = mutableStateOf(true)
+
+    // WrenBoard 1.6 (item 10): SwiftKey's number/phone pad has no prediction strip and no toolbar.
+    private val swiftKeyPadField = mutableStateOf(false)
+    fun onInputStartingForPad(editorInfo: EditorInfo?) {
+        swiftKeyPadField.value = org.futo.inputmethod.v2keyboard.isSwiftKeyPadField(editorInfo)
+        // Never carry an old editor's words into the first frame; the display copy gets starters
+        // for an empty new field here (write time), not at draw time (see blankGuard).
+        suggestedWords.value = null
+        displaySuggestedWords.value = blankGuard(null)
+        actionBackStack.clear()
+    }
+    // Raw suggestions as delivered by the engine. Non-display consumers (the expandable-container
+    // gate) must keep reading this raw value: the display copy below may carry synthetic starters
+    // the container logic must not see.
     private val suggestedWords: MutableState<SuggestedWords?> = mutableStateOf(null)
+    // Display-only copy: blankGuard applied at write time. Only the suggestion-strip draw sites read this.
+    private val displaySuggestedWords: MutableState<SuggestedWords?> = mutableStateOf(null)
     private val expandableSuggestionCfg: MutableState<ExpandableSuggestionBarConfiguration> = mutableStateOf(
         NonExpandableSuggestionBar
     )
@@ -628,9 +656,22 @@ class UixManager(private val latinIME: LatinIME) {
     val actionsExpanded: Boolean
         get() = isActionsExpanded.value
 
+    /** DEBUG builds only (WbDebug): set the toolbar state the way the chevron does. */
+    fun debugSetActionsExpanded(to: Boolean) {
+        if(!org.futo.inputmethod.latin.BuildConfig.DEBUG) return
+        if(isActionsExpanded.value != to) toggleActionsExpanded()
+    }
+
+    /** DEBUG builds only (WbDebug): open an action the way its toolbar button does. */
+    fun debugOpenAction(action: Action) {
+        if(!org.futo.inputmethod.latin.BuildConfig.DEBUG) return
+        onActionActivatedInternal(action)
+    }
+
     internal val resizers = KeyboardResizers(latinIME)
 
     private var isShowingActionEditor = mutableStateOf(false)
+    private var actionEditorNestedBack: (() -> Boolean)? = null
     fun showActionEditor() {
         isShowingActionEditor.value = true
     }
@@ -704,7 +745,7 @@ class UixManager(private val latinIME: LatinIME) {
         Column {
             // Don't show suggested words when it's not meant to be shown
             val suggestedWordsOrNull = if(shouldShowSuggestionStrip.value) {
-                suggestedWords.value
+                displaySuggestedWords.value ?: SuggestedWords.getEmptyInstance()
             } else {
                 null
             }
@@ -713,7 +754,8 @@ class UixManager(private val latinIME: LatinIME) {
                 if(!inlineStuffHiddenByTyping.value) inlineSuggestions.value else emptyList()
             }
 
-            if(actionBarShown.value || inlineSuggestions.isNotEmpty()) {
+            // Pad fields keep autofill chips (inline suggestions) only.
+            if((actionBarShown.value && !swiftKeyPadField.value) || inlineSuggestions.isNotEmpty()) {
                 ActionBar(
                     suggestedWordsOrNull,
                     suggestionStripListener,
@@ -753,7 +795,9 @@ class UixManager(private val latinIME: LatinIME) {
     private fun enterActionWindowView(action: Action) {
         assert(action.windowImpl != null)
 
+        if(action == MoreActionsAction) moreClosePending.value = true
         currWindowAction.value = action
+        if(BuildConfig.DEBUG) WbDebug.logWindow("open ${org.futo.inputmethod.latin.uix.actions.ActionRegistry.actionToStringId(action)}")
 
         if (persistentStates[action] == null) {
             persistentStates[action] = action.persistentState?.let { it(keyboardManagerForAction) }
@@ -762,6 +806,7 @@ class UixManager(private val latinIME: LatinIME) {
         currWindowActionWindow.value = (action.windowImpl!!)(keyboardManagerForAction, persistentStates[action])
 
         mainKeyboardHidden.value = currWindowActionWindow.value?.onlyShowAboveKeyboard == false
+        latinIME.syncBackDispositionForPanels()
 
         if(action.keepScreenAwake) {
             latinIME.window.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -789,7 +834,10 @@ class UixManager(private val latinIME: LatinIME) {
         currWindowActionWindow.value = null
 
         mainKeyboardHidden.value = false
+        latinIME.syncBackDispositionForPanels()
 
+        // Explicit return to the letters page when the model is stuck on symbols
+        latinIME.onActionWindowClosedRestoreLetters()
         latinIME.onKeyboardShown()
 
         latinIME.window.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -825,9 +873,9 @@ class UixManager(private val latinIME: LatinIME) {
                     }
                 )
             ) {
-                if (mainKeyboardHidden.value || isInputOverridden.value) {
+                if ((mainKeyboardHidden.value || isInputOverridden.value) && windowImpl.showTitleBar) {
                     ActionWindowBar(
-                        onBack = { closeActionWindow(true) },
+                        onBack = { navigateActionBack() },
                         canExpand = currWindowAction.value!!.canShowKeyboard,
                         onExpand = { toggleExpandAction() },
                         windowTitleBar = { windowImpl.WindowTitleBar(this) }
@@ -841,7 +889,7 @@ class UixManager(private val latinIME: LatinIME) {
                             currWindowActionWindow.value?.fixedWindowHeight ?: ((latinIME
                                 .getInputViewHeight()
                                 .toFloat() / heightDiv.toFloat()).toDp() +
-                                    if (actionsExpanded) ActionBarHeight else 0.dp)
+                                    if (actionsExpanded) (if (isKeyStyledTheme()) ToolbarRowHeight else ActionBarHeight) else 0.dp)
                         })
                         .safeKeyboardPadding()
                 ) {
@@ -852,7 +900,7 @@ class UixManager(private val latinIME: LatinIME) {
             if((!mainKeyboardHidden.value && !latinIME.isInputConnectionOverridden)
                 || (latinIME.inputConnectionOverridenWithSuggestions)) {
                 val suggestedWordsOrNull = if (shouldShowSuggestionStrip.value) {
-                    suggestedWords.value
+                    displaySuggestedWords.value
                 } else {
                     null
                 }
@@ -908,20 +956,26 @@ class UixManager(private val latinIME: LatinIME) {
                             modifier = Modifier.align(Alignment.Center)
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
+                                // WrenBoard 1.2: text and buttons use the container's own "on" colour; with the
+                                // WrenBoard keyboard colours the buttons were orange on orange and could not be seen.
+                                val dialogInk = MaterialTheme.colorScheme.onPrimaryContainer
                                 Text(
                                     activeDialogRequest.value?.text ?: "",
-                                    style = Typography.Body.Medium
+                                    style = Typography.Body.Medium,
+                                    color = dialogInk
                                 )
 
-                                Row {
+                                Row(modifier = Modifier.align(Alignment.End)) {
                                     activeDialogRequest.value?.options?.forEach {
                                         TextButton(
                                             onClick = {
                                                 it.onClick()
                                                 activeDialogRequestDismissed.value = true
-                                            }
+                                            },
+                                            colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = dialogInk),
+                                            modifier = Modifier.wbPos("DIALOGBTN text=${it.option.replace(' ', '_')}")
                                         ) {
-                                            Text(it.option)
+                                            Text(it.option, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -968,7 +1022,7 @@ class UixManager(private val latinIME: LatinIME) {
                 enter = slideInVertically { it },
                 exit = slideOutVertically { it },
                 content = {
-                    ActionEditor()
+                    ActionEditor { actionEditorNestedBack = it }
                 },
             )
         }
@@ -1163,7 +1217,7 @@ class UixManager(private val latinIME: LatinIME) {
             Column(modifier = Modifier
                 .matchParentSize()
                 .absolutePadding(
-                    top = if (isActionsExpanded.value) ActionBarHeight else 0.dp
+                    top = if (isActionsExpanded.value) (if (isKeyStyledTheme()) ToolbarRowHeight else ActionBarHeight) else 0.dp
                 ), horizontalAlignment = when(size.direction) {
                 // Aligned opposite of the keyboard
                 OneHandedDirection.Left -> Alignment.End
@@ -1283,6 +1337,9 @@ class UixManager(private val latinIME: LatinIME) {
             TutorialArrow()
 
             KeyboardWindowSelector { gap ->
+                // Pumpkin key art already owns its top margin. Do not add the window's
+                // minimum 4 dp separator between the suggestions and the number row.
+                val stripGap = if(LocalKeyboardScheme.current.primary == Color(0xFFFF8710)) 0.dp else gap
                 Column {
                     Box(Modifier.onGloballyPositioned { floatingPreeditPosition.value = it })
                     // TODO: Refactor how we handle expandable suggestions here to not be a mess
@@ -1292,6 +1349,7 @@ class UixManager(private val latinIME: LatinIME) {
                                 && (quickClipState.value == null || inlineStuffHiddenByTyping.value)
                                 && currentNotice.value == null
                                 && (inlineSuggestions.value.isEmpty() || inlineStuffHiddenByTyping.value)
+                                && !swiftKeyPadField.value
                     when {
                         currWindowActionWindow.value != null -> ActionViewWithHeader(
                             currWindowActionWindow.value!!,
@@ -1303,8 +1361,12 @@ class UixManager(private val latinIME: LatinIME) {
                         )
                     }
 
-                    if(!needToUseExpandableSuggestionUi) {
-                        Spacer(modifier = Modifier.height(gap))
+                    // WrenBoard 1.6 (item 10): no strip above SwiftKey's number/phone pad, so no gap under it; the
+                    // pad's own board starts 1.4 dp (4 px) above its first key outline instead (mock-ups 13/14).
+                    if(!needToUseExpandableSuggestionUi && !swiftKeyPadField.value) {
+                        Spacer(modifier = Modifier.height(stripGap))
+                    } else if(swiftKeyPadField.value) {
+                        Spacer(modifier = Modifier.height(1.4.dp))
                     }
 
                     val kbHeight = remember { mutableIntStateOf(latinIME.size.value!!.height) }
@@ -1314,7 +1376,7 @@ class UixManager(private val latinIME: LatinIME) {
                             it.height(
                                 with(LocalDensity.current) { kbHeight.intValue.toDp() }
                                         + latinIME.sizingCalculator.calculateSuggestionBarHeightDp().dp
-                                        + gap
+                                        + stripGap
                             )
                         } else {
                             it
@@ -1322,7 +1384,7 @@ class UixManager(private val latinIME: LatinIME) {
                     }) {
                         if(needToUseExpandableSuggestionUi) {
                             ActionBarWithExpandableCandidates(
-                                suggestedWords.value,
+                                displaySuggestedWords.value,
                                 suggestionStripListener,
                                 isActionsExpanded = isActionsExpanded.value,
                                 toggleActionsExpanded = { toggleActionsExpanded() },
@@ -1454,12 +1516,37 @@ class UixManager(private val latinIME: LatinIME) {
         }
     }
 
+    val moreClosePending = mutableStateOf(false)
+
+    fun hasOpenActionWindow(): Boolean = currWindowActionWindow.value != null
+
+    private val actionBackStack = mutableListOf<Action>()
+
+    fun navigateActionBack(): Boolean {
+        if (org.futo.inputmethod.latin.BuildConfig.DEBUG) android.util.Log.i("WB110_BACK",
+            "navigateActionBack editor=${isShowingActionEditor.value} window=${currWindowActionWindow.value?.javaClass?.simpleName}")
+        if (isShowingActionEditor.value) {
+            if(actionEditorNestedBack?.invoke() == true) return true
+            isShowingActionEditor.value = false
+            return true
+        }
+        if (hasOpenActionWindow()) {
+            if(currWindowActionWindow.value?.navigateBack() == true) return true
+            val previous = actionBackStack.lastOrNull()
+            closeActionWindow(true)
+            if (!hasOpenActionWindow() && previous != null) enterActionWindowView(previous)
+            return true
+        }
+        return false
+    }
+
     fun closeActionWindow(allowSkipClosing: Boolean = false) {
         if(returnBackToMainKeyboardViewFromAction(allowSkipClosing) == false) return
 
         // Reset any typeface override as they're not supposed to persist outside of an active
         // action window
         keyboardManagerForAction.overrideKeyboardTypeface(null)
+        actionBackStack.clear()
     }
 
 
@@ -1467,8 +1554,50 @@ class UixManager(private val latinIME: LatinIME) {
         this.shouldShowSuggestionStrip.value = shouldShowSuggestionsStrip
     }
 
+    /**
+     * WrenBoard 1.10 ("the top bar keeps going blank"): applied at WRITE time (setSuggestions and input start)
+     * to the DISPLAY copy only, so no path (panel close, startup, punctuation-only text) leaves the strip empty.
+     * I / The / You, only with starter words on and a field that takes suggestions, never while a word is being
+     * typed. Not at draw time: the cursor read is a synchronous binder IPC, and per-recomposition calls risk
+     * main-thread stalls (1.10 review finding). Refresh coverage: the display copy is recomputed on suggestion
+     * writes, on input start, and on selection updates (LatinIME.onUpdateSelection -> onSelectionUpdated),
+     * which covers cursor moves including ones the engine does not answer with new suggestions. Remaining
+     * qualified difference vs the pre-1.10 draw-time read (which refreshed on ANY recomposition): a settings
+     * flip that produces no write and no selection change can leave the display copy until the next write.
+     * The difference is bounded to starter-words presence in the strip; typed text and raw consumers are
+     * unaffected. Raw suggestedWords stays unguarded for non-display consumers.
+     */
+    private fun blankGuard(words: SuggestedWords?): SuggestedWords? {
+        if (words != null && !words.isEmpty) return words
+        try {
+            // Phase 1 (no IPC), same short-circuit order as before; the cursor read below is the
+            // only binder call and runs solely when starters are otherwise allowed.
+            val cur = org.futo.inputmethod.latin.settings.Settings.getInstance().current
+            if (!SuggestionStripGuard.settingsAllowFill(latinIME.getSetting(StarterWordsSetting),
+                    cur.needsToLookupSuggestions(), cur.isSuggestionsEnabledPerUserSettings)) return words
+            val before = latinIME.currentInputConnection?.getTextBeforeCursor(1, 0)
+            if (!SuggestionStripGuard.cursorAllowsFill(before)) return words
+            val list = ArrayList<SuggestedWords.SuggestedWordInfo>()
+            org.futo.inputmethod.engine.general.WrenStarterWords.FALLBACK.forEach { w ->
+                list.add(SuggestedWords.SuggestedWordInfo(w, "", SuggestedWords.SuggestedWordInfo.MAX_SCORE,
+                    SuggestedWords.SuggestedWordInfo.KIND_PREDICTION, org.futo.inputmethod.latin.Dictionary.DICTIONARY_HARDCODED,
+                    SuggestedWords.SuggestedWordInfo.NOT_AN_INDEX, SuggestedWords.SuggestedWordInfo.NOT_A_CONFIDENCE))
+            }
+            return SuggestedWords(list, null, null, false, false, false, SuggestedWords.INPUT_STYLE_TYPING, -1)
+        } catch (e: Exception) { return words }
+    }
+
+    /** Event-driven guard refresh for cursor moves: called from LatinIME.onUpdateSelection. Recomputes only
+     *  the display copy from the current raw value; safe for the binder read because this is an IME callback,
+     *  not a Compose draw. */
+    fun onSelectionUpdated() {
+        displaySuggestedWords.value = blankGuard(suggestedWords.value)
+    }
+
     fun setSuggestions(suggestedWords: SuggestedWords?, rtlSubtype: Boolean, cfg: ExpandableSuggestionBarConfiguration) {
+        if(org.futo.inputmethod.latin.BuildConfig.DEBUG) WbDebug.logSuggestions(suggestedWords)
         this.suggestedWords.value = suggestedWords
+        this.displaySuggestedWords.value = blankGuard(suggestedWords)
         this.expandableSuggestionCfg.value = cfg
 
         if(currentNotice.value != null && suggestedWords?.isEmpty != true) {
@@ -1501,10 +1630,16 @@ class UixManager(private val latinIME: LatinIME) {
         if(alt) {
             onActionAltActivatedInternal(action)
         } else {
-            if (currWindowAction.value != null && action.windowImpl != null) {
+            val previous = currWindowAction.value
+            if (previous == MoreActionsAction && action == MoreActionsAction) {
                 closeActionWindow()
+                actionBackStack.clear()
+                return
             }
-
+            if (previous != null && action.windowImpl != null) {
+                closeActionWindow()
+                if (previous == MoreActionsAction) actionBackStack.add(previous)
+            }
             onActionActivatedInternal(action)
         }
     }
@@ -1553,9 +1688,17 @@ class UixManager(private val latinIME: LatinIME) {
         isActionsExpanded.value = latinIME.getSettingBlocking(ActionBarExpanded)
 
         latinIME.lifecycleScope.launch(Dispatchers.Main) {
-            WindowInfoTracker.getOrCreate(latinIME).windowLayoutInfo(latinIME).collect {
-                foldingOptions.value = FoldingOptions(it.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull())
-                latinIME.invalidateKeyboard(true)
+            try {
+                WindowInfoTracker.getOrCreate(latinIME).windowLayoutInfo(latinIME).collect {
+                    foldingOptions.value = FoldingOptions(it.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull())
+                    latinIME.invalidateKeyboard(true)
+                }
+            } catch(e: IllegalArgumentException) {
+                // androidx.window extensions reject the service context when the device's
+                // window-extensions library is too old for IME contexts, or when an
+                // instrumentation harness drives the service without a real window.
+                // Folding updates are best-effort; the keyboard still lays out.
+                android.util.Log.w("UixManager", "windowLayoutInfo unavailable", e)
             }
         }
 

@@ -539,6 +539,21 @@ val LongPressMenu = UserSettingsMenu(
     title = R.string.morekey_settings_keys,
     navPath = "longPress", registerNavPath = true,
     settings = listOf(
+        UserSetting(name = R.string.wren17_accents) {
+            val setting = useDataStore(LongPressKeyLayoutSetting)
+            val items = setting.value.toLongPressKeyLayoutItems()
+            SettingToggleRaw(
+                title = stringResource(R.string.wren17_accents),
+                subtitle = stringResource(R.string.wren17_accents_summary),
+                enabled = org.futo.inputmethod.latin.settings.LongPressKey.LanguageKeys in items,
+                setValue = { enabled ->
+                    val category = org.futo.inputmethod.latin.settings.LongPressKey.LanguageKeys
+                    val next = if (enabled) (items + category).distinct() else items - category
+                    setting.setValue(next.joinToString(",") { it.ordinal.toString() })
+                }
+            )
+        },
+
         userSettingToggleDataStore(
             title = R.string.morekey_settings_show_hints,
             subtitle = R.string.morekey_settings_show_hints_subtitle,
@@ -552,7 +567,7 @@ val LongPressMenu = UserSettingsMenu(
         UserSetting(name = R.string.morekey_settings_backspace_hold_delete_words) {
             val oldSetting = useSharedPrefsInt(
                 key = Settings.PREF_BACKSPACE_MODE,
-                default = Settings.BACKSPACE_MODE_CHARACTERS
+                default = Settings.BACKSPACE_MODE_WORDS
             )
 
             val setting = useSharedPrefsInt(
@@ -572,7 +587,7 @@ val LongPressMenu = UserSettingsMenu(
         UserSetting(name = R.string.morekey_settings_backspace_swipe_to_delete) {
             val setting = useSharedPrefsInt(
                 key = Settings.PREF_BACKSPACE_MODE,
-                default = Settings.BACKSPACE_MODE_CHARACTERS
+                default = Settings.BACKSPACE_MODE_WORDS
             )
 
             val deleteModes = mapOf(
@@ -594,7 +609,9 @@ val LongPressMenu = UserSettingsMenu(
         UserSetting(name = R.string.keyboard_settings_shift_lock) {
             val setting = useSharedPrefsInt(
                 key = Settings.PREF_SHIFT_LOCK_MODE,
-                default = remember { Settings.getInstance().current.mShiftLockMode }
+                // WrenBoard 1.2: Settings can open before the keyboard has loaded its values (null), so fall back to
+                // the same default SettingsValues reads.
+                default = remember { Settings.getInstance().current?.mShiftLockMode ?: Settings.SHIFT_LOCK_MODE_CYCLE }
             )
 
             val modes = mapOf(
@@ -618,7 +635,7 @@ val LongPressMenu = UserSettingsMenu(
         UserSetting(name = R.string.morekey_settings_spacebar_swipe_shortcut) {
             val setting = useSharedPrefsInt(
                 key = Settings.PREF_SPACEBAR_SWIPE_MODE,
-                default = remember { Settings.getInstance().current.mSpacebarSwipeMode }
+                default = remember { Settings.getInstance().current?.mSpacebarSwipeMode ?: Settings.SPACEBAR_MODE_CURSOR }
             )
 
             val modes = mapOf(
@@ -639,7 +656,7 @@ val LongPressMenu = UserSettingsMenu(
         UserSetting(name = R.string.morekey_settings_spacebar_hold_shortcut) {
             val setting = useSharedPrefsInt(
                 key = Settings.PREF_SPACEBAR_HOLD_MODE,
-                default = remember { Settings.getInstance().current.mSpacebarHoldMode }
+                default = remember { Settings.getInstance().current?.mSpacebarHoldMode ?: Settings.SPACEBAR_MODE_LANGUAGE }
             )
 
             val modes = mapOf(
@@ -675,7 +692,7 @@ val LongPressMenu = UserSettingsMenu(
                 title = stringResource(R.string.morekey_settings_duration),
                 subtitle = stringResource(R.string.morekey_settings_duration_subtitle),
                 key = Settings.PREF_KEY_LONGPRESS_TIMEOUT,
-                default = 300,
+                default = 450,
                 range = 100.0f..700.0f,
                 hardRange = 25.0f..1200.0f,
                 transform = { it.roundToInt() },
@@ -718,7 +735,7 @@ val NumberRowSettingMenu = UserSettingsMenu(
         userSettingDecorationOnly {
             PrimarySettingToggleDataStoreItem(
                 stringResource(R.string.keyboard_settings_show_number_row),
-                useSharedPrefsBool(Settings.PREF_ENABLE_NUMBER_ROW, false)
+                useSharedPrefsBool(Settings.PREF_ENABLE_NUMBER_ROW, true)
             )
         },
 
@@ -727,11 +744,11 @@ val NumberRowSettingMenu = UserSettingsMenu(
             default = {false},
             key = Settings.PREF_USE_WESTERN_NUMERALS,
         ).copy(visibilityCheck = {
-            useSharedPrefsBool(Settings.PREF_ENABLE_NUMBER_ROW, false).value
+            useSharedPrefsBool(Settings.PREF_ENABLE_NUMBER_ROW, true).value
         }),
 
         UserSetting(name = R.string.keyboard_settings_number_row_style, visibilityCheck = {
-            useSharedPrefsBool(Settings.PREF_ENABLE_NUMBER_ROW, false).value
+            useSharedPrefsBool(Settings.PREF_ENABLE_NUMBER_ROW, true).value
         }) {
             val context = LocalContext.current
             val scheme = LocalKeyboardScheme.current
@@ -825,7 +842,8 @@ val KeyboardSettingsMenu = UserSettingsMenu(
             title = R.string.keyboard_settings_show_number_row,
             subtitle = R.string.keyboard_settings_show_number_row_subtitle,
             key = Settings.PREF_ENABLE_NUMBER_ROW,
-            default = {false},
+            // WrenBoard 1.3 (teardown item 14): SettingsValues defaults this row ON, so the switch must too.
+            default = {true},
             icon = { Text("123", style = Typography.Body.MediumMl, color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
                 modifier = Modifier.clearAndSetSemantics{}) },
             submenu = NumberRowSettingMenu.navPath
@@ -834,7 +852,8 @@ val KeyboardSettingsMenu = UserSettingsMenu(
             title = R.string.keyboard_settings_show_arrow_row,
             subtitle = R.string.keyboard_settings_show_arrow_row_subtitle,
             key = Settings.PREF_ENABLE_ARROW_ROW,
-            default = {false},
+            // WrenBoard 1.3 (teardown item 14): SettingsValues defaults this row ON, so the switch must too.
+            default = {true},
             icon = {
                 Icon(painterResource(id = R.drawable.direction_arrows), contentDescription = null)
             }
@@ -863,7 +882,7 @@ val KeyboardSettingsMenu = UserSettingsMenu(
             title = R.string.keyboard_settings_period_key,
             subtitle = R.string.keyboard_settings_period_key_subtitle2,
             key = Settings.PREF_ENABLE_ALT_PERIOD_KEY,
-            default = {false},
+            default = {true},
         ),
         userSettingToggleDataStore(
             title = R.string.keyboard_settings_hide_when_hardware_keyboard_is_connected,
@@ -917,7 +936,7 @@ val TypingSettingsMenu = UserSettingsMenu(
         userSettingToggleSharedPrefs(
             title = R.string.typing_settings_revert_correction_on_backspace,
             key = Settings.PREF_BACKSPACE_UNDO_AUTOCORRECT,
-            default = {true}
+            default = {false}
         ),
         userSettingToggleSharedPrefs(
             title = R.string.popup_on_keypress,
