@@ -1,6 +1,17 @@
-# WrenBoard
+# Details
 
-## Typing
+Back to the [README](../README.md). Problems or ideas go in [Issues](https://github.com/MtndaleRedneck/WrenBoard/issues).
+
+## Screens
+
+| | |
+|---|---|
+| ![The WrenBoard keyboard with suggestions after typing a word](screenshots/keyboard.png) | ![WrenBoard settings list](screenshots/settings.png) |
+| ![Keyboard options in settings](screenshots/keyboard-options.png) | |
+
+## How it works
+
+### Typing
 
 - Layout and look follow SwiftKey: a number row, letters, two symbols pages and a bottom row of arrow keys.
 - Shift: each tap moves lowercase → one capital → caps lock → lowercase, with no double-tap timing. One capital lasts for one letter; caps lock stays on and its key is marked differently. In the middle of a word, shift changes only the next letter (y, shift, ou types yOu); it never re-cases a finished word. Settings can switch to FUTO's style instead (double-tap or hold shift for caps lock). Shift on a selected word still changes its case.
@@ -10,30 +21,33 @@
 - The suggestion strip learns words as you type them. In an empty field it shows starter words from your own typing (can be turned off).
 - Toolbar: voice, emoji, undo, redo, clipboard, theme and settings. You can reorder, hide and re-add actions in Settings.
 
-## Settings
+### Settings
 
 Settings open straight away, even before WrenBoard is turned on. Until it is your active keyboard, a small banner at the top says so, with a button that opens Android's keyboard switch.
 
-## Dictation
+### Dictation
 
 Voice input uses an English speech model that is bundled with the app, so dictation does not need an internet connection. Choosing a different voice-input app asks for confirmation first.
 
-## Themes
+### Themes
 
 WrenBoard ships with a SwiftKey-inspired default theme. All of FUTO Keyboard's theme choices are still available.
 
-## Your data
+## Privacy
 
 - Learned words, the personal dictionary and clipboard history are stored on the phone.
 - Crash-report emailing from FUTO Keyboard has been removed from this build. The app makes a network request to check for updates; dictation does not need one.
 - Settings can export a backup file with your settings, themes, personal dictionary and learned words. A restore option reads that file back and replaces what is on the phone, so export first if you are unsure.
-- Backup and recovery on a new or replacement phone is still being worked on. Treat an exported file as a manual copy for now.
 
-## Updates
+### Updates
 
 The app checks this repository's releases for a newer version. When one is found, it opens the download page so you can install it.
 
-## Building from source
+## Known limits
+
+- Backup and recovery on a new or replacement phone is still being worked on. Treat an exported file as a manual copy for now.
+
+## Building
 
 Clone with submodules, then build with Gradle:
 
