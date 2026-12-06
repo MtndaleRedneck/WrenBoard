@@ -7,7 +7,7 @@ Back to the [README](../README.md). Problems or ideas go in [Issues](https://git
 | | |
 |---|---|
 | ![The WrenBoard keyboard with suggestions after typing a word](screenshots/keyboard.png) | ![WrenBoard settings list](screenshots/settings.png) |
-| ![Keyboard options in settings](screenshots/keyboard-options.png) | |
+| ![Keyboard options in settings](screenshots/keyboard-options.png) | ![Clipboard history panel](screenshots/clipboard.png) |
 
 ## How it works
 
