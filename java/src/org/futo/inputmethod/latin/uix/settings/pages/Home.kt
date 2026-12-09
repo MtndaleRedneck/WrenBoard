@@ -55,7 +55,6 @@ import org.futo.inputmethod.latin.uix.theme.Typography
 import org.futo.inputmethod.updates.ConditionalMigrateUpdateNotice
 import org.futo.inputmethod.updates.FeedbackCard
 import org.futo.inputmethod.updates.LAST_UPDATE_CHECK_RESULT
-import org.futo.inputmethod.updates.SKIPPED_UPDATE_VERSION
 import org.futo.inputmethod.updates.UpdateResult
 import org.futo.inputmethod.updates.UpdatesCard
 import org.futo.inputmethod.updates.WrenFeedbackCard
@@ -207,12 +206,11 @@ fun HomeScreen(navController: NavHostController = rememberNavController()) {
     // opened the Personal dictionary once on first entry is gone (it was WrenBoard's, not FUTO's); the Personal
     // dictionary page itself is still in Settings. DictionaryOnboardingDone is no longer read.
 
-    // Prompt on entry when a newer version is known and not skipped
+    // Prompt on entry when a newer version is known
     val (updateInfo, _) = useDataStore(key = LAST_UPDATE_CHECK_RESULT, default = "")
-    val (skippedVersion, _) = useDataStore(key = SKIPPED_UPDATE_VERSION, default = -1)
-    LaunchedEffect(updateInfo, skippedVersion) {
+    LaunchedEffect(updateInfo) {
         val result = UpdateResult.fromString(updateInfo)
-        if(result != null && result.isNewer() && result.nextVersion != skippedVersion
+        if(result != null && result.isNewer()
             && org.futo.inputmethod.latin.uix.settings.UpdateStatus.promptedVersion != result.nextVersion) {
             org.futo.inputmethod.latin.uix.settings.UpdateStatus.promptedVersion = result.nextVersion
             navController.navigate("update")

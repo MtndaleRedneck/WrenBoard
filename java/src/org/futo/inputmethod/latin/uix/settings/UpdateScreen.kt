@@ -598,14 +598,6 @@ fun UpdateDialog(navController: NavHostController) {
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        scope.lifecycleScope.launch {
-                            context.setSetting(SKIPPED_UPDATE_VERSION, lastUpdateResult.nextVersion)
-                        }
-                        navController.navigateUp()
-                    }, enabled = !isDownloading.value) {
-                        Text(stringResource(R.string.updates_card_skip))
-                    }
-                    TextButton(onClick = {
                         navController.navigateUp()
                     }) {
                         Text(stringResource(R.string.autoupdater_dismiss_update))
