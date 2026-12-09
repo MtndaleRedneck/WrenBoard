@@ -146,8 +146,7 @@ fun ConditionalUpdate(navController: NavHostController = rememberNavController()
     }
 
     val context = LocalContext.current
-    val (skippedVersion, _) = useDataStore(key = SKIPPED_UPDATE_VERSION, default = -1)
-    if(lastUpdateResult != null && lastUpdateResult.isNewer() && lastUpdateResult.nextVersion != skippedVersion) {
+    if(lastUpdateResult != null && lastUpdateResult.isNewer()) {
         SettingItem(
             title = stringResource(R.string.settings_update_available),
             subtitle = "${UpdateResult.currentVersionString()} -> ${lastUpdateResult.nextVersionString}",
@@ -223,13 +222,12 @@ fun UpdatesCard(navController: NavHostController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val (updateInfo, _) = useDataStore(key = LAST_UPDATE_CHECK_RESULT, default = "")
-    val (skipped, _) = useDataStore(key = SKIPPED_UPDATE_VERSION, default = -1)
     val result = if(!LocalInspectionMode.current) {
         UpdateResult.fromString(updateInfo)
     } else {
         UpdateResult(1000000, "https://example.com/app.apk", "1.0.0")
     }
-    val newer = result != null && result.isNewer() && result.nextVersion != skipped
+    val newer = result != null && result.isNewer()
 
     PaymentSurface(isPrimary = true) {
         PaymentSurfaceHeading(stringResource(R.string.updates_card_title))
