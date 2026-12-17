@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wren_clipboard_local_only">Android backups and device transfers skip WrenBoard clipboard history. Backups you create in WrenBoard can still include it.</string>
+</resources>

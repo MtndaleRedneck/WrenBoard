@@ -3,9 +3,6 @@ package org.futo.inputmethod.updates
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +23,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,11 +35,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.futo.inputmethod.latin.BuildConfig
 import org.futo.inputmethod.latin.R
@@ -49,6 +52,7 @@ import org.futo.inputmethod.latin.uix.settings.WrenBottomCard
 import org.futo.inputmethod.latin.uix.settings.WrenFlat
 import org.futo.inputmethod.latin.uix.settings.WrenOrangeButton
 import org.futo.inputmethod.latin.uix.settings.WrenTopBar
+import org.futo.inputmethod.latin.uix.settings.UpdateStatus
 
 /*
  * WrenBoard 1.6 (item 11): the standard Feedback & bugs and Updates pages, ported from BingeMote
@@ -129,7 +133,7 @@ object Feedback {
 @Composable
 private fun FeedbackSection(title: String, content: @Composable () -> Unit) {
     Column(
-        Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(WrenFlat.Card).padding(18.dp)
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(org.futo.inputmethod.latin.uix.settings.wrenCardBrush).padding(16.dp)
     ) {
         if (title.isNotEmpty()) {
             Text(title, color = WrenFlat.Title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -149,7 +153,6 @@ fun FeedbackScreen(navController: NavHostController) {
     Column(Modifier.fillMaxSize().background(WrenFlat.Page)) {
     WrenTopBar(androidx.compose.ui.res.stringResource(R.string.feedback_page_title), onBack = { navController.navigateUp() })
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-        Spacer(Modifier.height(12.dp))
         FeedbackSection("") {
             Text("Tell us what is on your mind: a bug, an idea, or general feedback. Reports may become public issues on GitHub, so leave out personal details.",
                 color = WrenFlat.Sub, fontSize = 14.sp, lineHeight = 20.sp)
@@ -166,14 +169,14 @@ fun FeedbackScreen(navController: NavHostController) {
                 ),
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         FeedbackSection("What will be sent") {
             Text(Feedback.preview(text, c), color = WrenFlat.Sub, fontSize = 14.sp, lineHeight = 20.sp)
             Spacer(Modifier.height(10.dp))
             Text("No PC name, Wi-Fi names, paired phone names, or file paths are included. Nothing is sent until you tap a button below, and then it opens in your browser for you to review and submit.",
                 color = WrenFlat.Sub, fontSize = 13.sp, lineHeight = 18.sp)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         FeedbackSection("GitHub issue") {
             Text("Public and easiest to follow up.", color = WrenFlat.Sub, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
@@ -182,7 +185,7 @@ fun FeedbackScreen(navController: NavHostController) {
                 else open(Feedback.githubUrl(text, c))
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         FeedbackSection("Private form") {
             Text("No name needed. A reply email is optional.", color = WrenFlat.Sub, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
@@ -219,41 +222,61 @@ fun WrenFeedbackCard(navController: NavHostController) {
     }
 }
 
-/** Home card 2 (mock-ups 02-03): orange Check for updates, the answer, then the version. Updates come only from
- *  WrenBoard's GitHub releases; a newer version opens WrenBoard's in-app update prompt. */
+/** The last Settings card checks WrenBoard releases. A newer version opens the update prompt.
+ *  An up-to-date result clears after five seconds. */
 @Composable
 fun WrenUpdatesCard(navController: NavHostController) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
+    var checkCount by rememberSaveable { mutableStateOf(0) }
     var result by rememberSaveable { mutableStateOf("") }
-    WrenBottomCard("Updates", titleGap = 8.dp, titleAction = {
-        Box(Modifier.height(37.dp).clip(RoundedCornerShape(50))
-            .background(Color(0xFF4C3729)).border(1.dp, Color(0xFF7A4C22), RoundedCornerShape(50))
-            .clickable(enabled = !checking, role = Role.Button) {
-            if (checking) return@clickable
+    val upToDate = "You're up to date."
+    LaunchedEffect(checkCount) {
+        if (checkCount > 0) {
+            kotlinx.coroutines.delay(5000)
+            if (result == upToDate) result = ""
+        }
+    }
+    WrenBottomCard(null) {
+        WrenOrangeButton(if (checking) "Checking..." else "Check for updates", enabled = !checking, cornerDp = 14.dp) {
+            if (checking) return@WrenOrangeButton
             checking = true
             result = ""
             scope.launch {
-                val outcome = checkForUpdateDetailed(ctx.applicationContext)
-                checking = false
+                val outcome = try {
+                    checkForUpdateDetailed(ctx.applicationContext)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: java.io.IOException) {
+                    UpdateCheckOutcome.Unavailable
+                } finally {
+                    checking = false
+                }
+                checkCount++
                 when (outcome) {
                     is UpdateCheckOutcome.Newer -> {
                         result = "Version " + outcome.result.nextVersionString + " is available."
-                        navController.navigate("update")
+                        UpdateStatus.promptedVersion = outcome.result.nextVersion
+                        if (navController.currentDestination?.route == "home") {
+                            navController.navigate("update") { launchSingleTop = true }
+                        }
                     }
-                    UpdateCheckOutcome.UpToDate -> result = "You're up to date."
+                    UpdateCheckOutcome.UpToDate -> result = upToDate
                     UpdateCheckOutcome.Unavailable -> result = "Couldn't check right now. Try again later."
                 }
             }
-        }.padding(horizontal = 19.dp), contentAlignment = Alignment.Center) {
-            Text(if(checking) "Checking..." else "Check for updates", color = WrenFlat.Orange, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
-    }) {
-        if (result.isNotEmpty()) {
-            Text(result, color = WrenFlat.CardSub, fontSize = 13.sp, lineHeight = 18.sp)
-            Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Text("Version ${BuildConfig.VERSION_NAME}", color = WrenFlat.CardSub, fontSize = 12.sp, lineHeight = 16.sp,
+                modifier = Modifier.weight(1f))
+            if (result.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                Text(result, color = WrenFlat.CardSub, fontSize = 12.sp, lineHeight = 16.sp,
+                    textAlign = TextAlign.End, modifier = Modifier.weight(1.4f, fill = false)
+                        .semantics { liveRegion = LiveRegionMode.Polite })
+            }
         }
-        Text("Version ${BuildConfig.VERSION_NAME}", color = WrenFlat.CardSub, fontSize = 13.sp, lineHeight = 18.sp)
     }
 }

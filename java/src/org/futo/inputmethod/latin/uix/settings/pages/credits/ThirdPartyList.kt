@@ -52,7 +52,14 @@ val ThirdPartyList: List<ThirdPartyItem> = listOf(
         "mozc",
         "Japanese input powered by mozc",
         "https://github.com/google/mozc",
-        "Copyright (c) 2010-2018, Google Inc",
+        "Copyright 2010-2021, Google Inc. All rights reserved.",
+        License.BSD3
+    ),
+    TP(
+        "Protocol Buffers Java Lite",
+        "Java Lite runtime for Mozc protocol messages",
+        "https://github.com/protocolbuffers/protobuf",
+        "Copyright 2008 Google Inc. All rights reserved.",
         License.BSD3
     ),
     TP(
