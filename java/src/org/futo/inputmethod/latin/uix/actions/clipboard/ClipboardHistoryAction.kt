@@ -121,6 +121,7 @@ import org.futo.inputmethod.latin.uix.settings.pages.PaymentSurface
 import org.futo.inputmethod.latin.uix.settings.pages.PaymentSurfaceHeading
 import org.futo.inputmethod.latin.uix.settings.useDataStore
 import org.futo.inputmethod.latin.uix.settings.useDataStoreValue
+import org.futo.inputmethod.latin.uix.settings.userSettingDecorationOnly
 import org.futo.inputmethod.latin.uix.settings.userSettingToggleDataStore
 import org.futo.inputmethod.latin.uix.theme.Typography
 import java.io.File
@@ -1032,7 +1033,7 @@ val ClipboardHistoryAction = Action(
             }
 
             @Composable
-            override fun WindowTitleBar(rowScope: RowScope) = with(rowScope) {
+            override fun WindowTitleBar(rowScope: RowScope): Unit = with(rowScope) {
                 if(searching.value) {
                     ActionHeaderSearch(searchText, Modifier.weight(1.0f),
                         placeholder = stringResource(R.string.action_clipboard_manager_enter_your_search))
@@ -1433,6 +1434,12 @@ val ClipboardHistoryAction = Action(
                 title = R.string.action_clipboard_manager_settings_skip_delete_confirmation,
                 setting = ClipboardSkipDeleteConfirmation
             ).copy(visibilityCheck = { useDataStoreValue(ClipboardHistoryEnabled) }),
+
+            userSettingDecorationOnly {
+                ParagraphText(
+                    stringResource(R.string.wren_clipboard_local_only)
+                )
+            },
         )
     )
 )

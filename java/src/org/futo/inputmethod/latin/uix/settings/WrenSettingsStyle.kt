@@ -17,11 +17,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -106,60 +110,68 @@ fun WrenSettingsTheme(content: @Composable () -> Unit) {
 
 
 object WrenFlat {
-    val Page = Color(0xFF141414)
-    val Bar = Color(0xFF212121)
-    val Title = Color(0xFFFFFFFF)
-    val Sub = Color(0xFFA6A6A6)
+    // Settings colors.
+    val Page = Color(0xFF1B1B1E)
+    val Bar = Color(0xFF1B1B1E)
+    val HeaderBtn = Color(0xFF232328)
+    val Title = Color(0xFFF5F5F7)
+    val Sub = Color(0xFFA0A0AA)
     val Icon = Color(0xFFEDEDED)
-    val Card = Color(0xFF2A2A31)
-    val CardSub = Color(0xFFA6A6A6)
+    // Cards carry the subtle vertical ombre: Card2 at the top, Card at the bottom.
+    val Card = Color(0xFF26262D)
+    val CardTop = Color(0xFF2E2E36)
+    val CardBottom = Color(0xFF26262D)
+    val CardSub = Color(0xFFA0A0AA)
     val CardChevron = Color(0xFFB4B4BC)
-    val Orange = Color(0xFFFF8710)
-    val ButtonTop = Color(0xFFD88A2B)
-    val ButtonBottom = Color(0xFFC4771E)
-    val ButtonText = Color(0xFF1A1A1A)
+    // Lighten the top of the orange gradient by 20%.
+    val Orange = Color(0xFFF97C02)
+    val ButtonText = Color(0xFF0C0C0E)
 }
+
+/** The standard card surface: Card2 (#2E2E36) at the top to Card (#26262D) at the bottom. */
+val wrenCardBrush: Brush get() = Brush.verticalGradient(listOf(WrenFlat.CardTop, WrenFlat.CardBottom))
+
+/** The ombre recipe on the accent: lightened 20% on top, the accent itself at the bottom. */
+fun wrenOmbreBrush(accent: Color): Brush = Brush.verticalGradient(listOf(
+    Color(
+        red = accent.red + (1f - accent.red) * 0.20f,
+        green = accent.green + (1f - accent.green) * 0.20f,
+        blue = accent.blue + (1f - accent.blue) * 0.20f,
+    ),
+    accent,
+))
 
 /** True wherever the WrenBoard settings look is on (the whole Settings activity). */
 val LocalWrenStyle = staticCompositionLocalOf { false }
-
-/**
- * Height the floating try-keyboard button covers at the bottom of Settings (56 dp button + 16 dp margin), or 0 dp
- * while it is hidden. Settings home lets its list run under the button (mock-ups 01/02) and ends with this much
- * extra content padding so its last card can still be scrolled clear of the button.
- */
-val LocalSettingsFabInset = staticCompositionLocalOf { 0.dp }
 
 /** True on WrenBoard's own list pages: rows drop FUTO's 48 dp icon gutter and trailing arrows (mock-up rows). */
 val LocalWrenFlatRows = staticCompositionLocalOf { false }
 
 val wrenPageBrush: Brush get() = Brush.verticalGradient(listOf(WrenFlat.Page, WrenFlat.Page))
 
-/** The mock-up's top bar: 56 dp, #212121, back arrow, 20 sp title, optional search. */
+/** The shared header row: 12 dp top padding, a 48 dp row of square rounded header buttons, 20 sp bold title, 8 dp bottom padding. */
 @Composable
 fun WrenTopBar(title: String, onBack: (() -> Unit)?, onSearch: (() -> Unit)? = null, titleIcon: Int? = null) {
     Row(
-        Modifier.fillMaxWidth().height(56.dp).background(WrenFlat.Bar).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().background(WrenFlat.Bar).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(onClickLabel = "Navigate back", onClick = onBack), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(WrenFlat.HeaderBtn).clickable(onClickLabel = "Navigate back", onClick = onBack), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.wren_set_ic_back), contentDescription = "Back", tint = WrenFlat.Icon, modifier = Modifier.size(24.dp))
             }
-        } else {
-            Spacer(Modifier.width(4.dp))
         }
         if (titleIcon != null) {
             // The FUTO page shows the FUTO logo mark before its title (mock-up 19).
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
             Icon(painterResource(titleIcon), contentDescription = null, tint = WrenFlat.Icon, modifier = Modifier.size(24.dp))
         }
         Text(
-            title, color = WrenFlat.Title, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-            modifier = Modifier.weight(1f).padding(start = 12.dp)
+            title, color = WrenFlat.Title, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+            modifier = Modifier.weight(1f).padding(start = 8.dp)
         )
         if (onSearch != null) {
-            Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(onClick = onSearch), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(WrenFlat.HeaderBtn).clickable(onClick = onSearch), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.wren_set_ic_search), contentDescription = androidx.compose.ui.res.stringResource(R.string.settings_search_menu_title), tint = WrenFlat.Icon, modifier = Modifier.size(24.dp))
             }
         }
@@ -193,32 +205,54 @@ fun WrenHomeRow(title: String, icon: Int, iconSize: androidx.compose.ui.unit.Dp 
     }
 }
 
-/** The card behind Feedback & bugs and Updates: #2A2A31, 16 dp corners, 12 dp margin, 18 dp padding. */
+/** The standard settings card: 20 dp corners, 16 dp inner padding, 16 dp side margins, 14 dp above, subtle card ombre. */
 @Composable
-fun WrenBottomCard(title: String, titleGap: androidx.compose.ui.unit.Dp = 10.dp, titleAction: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+fun WrenBottomCard(title: String?, titleGap: androidx.compose.ui.unit.Dp = 10.dp, titleAction: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     Column(
-        Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp)).background(WrenFlat.Card).padding(18.dp)
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp)).background(wrenCardBrush).padding(16.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = WrenFlat.Title, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp, modifier = Modifier.weight(1f))
-            titleAction?.invoke()
+        if (title != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = WrenFlat.Title, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp, modifier = Modifier.weight(1f))
+                titleAction?.invoke()
+            }
+            Spacer(Modifier.height(titleGap))
         }
-        Spacer(Modifier.height(titleGap))
         content()
     }
 }
 
-/** The orange pill button from the mock-up (46 dp, vertical gradient, dark bold label). */
+/** Orange gradient button with a dark label.
+ *  6 dp shadow at rest (2 dp pressed), 0.94 scale and a 15% black overlay while pressed (about 90 ms down,
+ *  120 ms back up), and 0.45 alpha with no shadow when disabled. Default corners 18 dp; the Updates card's
+ *  "Check for updates" button uses 14 dp. */
 @Composable
-fun WrenOrangeButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun WrenOrangeButton(label: String, enabled: Boolean = true, cornerDp: androidx.compose.ui.unit.Dp = 18.dp, onClick: () -> Unit) {
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(if (pressed) 90 else 120), label = "ombreScale"
+    )
+    val elevation by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (!enabled) 0.dp else if (pressed) 2.dp else 6.dp,
+        animationSpec = androidx.compose.animation.core.tween(if (pressed) 90 else 120), label = "ombreShadow"
+    )
+    val shape = RoundedCornerShape(cornerDp)
     Box(
-        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(23.dp))
-            .background(Brush.verticalGradient(listOf(WrenFlat.ButtonTop, WrenFlat.ButtonBottom)))
-            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
+        Modifier.fillMaxWidth().height(48.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .shadow(elevation, shape)
+            .clip(shape)
+            .background(wrenOmbreBrush(WrenFlat.Orange))
+            .clickable(interactionSource = interactionSource, indication = null,
+                enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .then(if (enabled) Modifier else Modifier.alpha(0.45f)),
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = WrenFlat.ButtonText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        if (pressed) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.15f)))
     }
 }
 

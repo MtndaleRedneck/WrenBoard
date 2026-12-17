@@ -667,8 +667,7 @@ open class BuggyBaseInputConnection : InputConnection {
                 if (mKeyCharacterMap == null) {
                     mKeyCharacterMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
                 }
-                val chars = CharArray(1)
-                content.getChars(0, 1, chars, 0)
+                val chars = charArrayOf(content[0])
                 val events = mKeyCharacterMap!!.getEvents(chars)
                 if (events != null) {
                     for (i in events.indices) {
@@ -704,9 +703,9 @@ open class BuggyBaseInputConnection : InputConnection {
                 val style = ta.getText(0)
                 ta.recycle()
                 if (style != null && style is Spanned) {
-                    mDefaultComposingSpans = style.getSpans<Any?>(
+                    mDefaultComposingSpans = style.getSpans(
                         0, style.length, Any::class.java
-                    )
+                    ).filterNotNull().toTypedArray()
                 }
             }
         }
