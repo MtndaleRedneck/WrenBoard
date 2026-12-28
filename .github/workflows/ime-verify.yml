@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Init voice-model submodule (dictation engine check only)
         run: git submodule update --init voiceinput-shared/src/main/ml
       - name: Install pillow for keyboard geometry
@@ -80,7 +80,7 @@ jobs:
           emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: if [ "$WB_FOCUS" = upgrade ]; then bash tools/ime-verify.sh apk10/*.apk tools/ime-target/out/imetarget.apk apk/*.apk; else bash tools/ime-verify.sh apk/*.apk tools/ime-target/out/imetarget.apk; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ime-verify-shots
